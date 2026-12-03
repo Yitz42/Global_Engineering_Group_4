@@ -20,6 +20,7 @@ object Protocol {
     const val MAGIC = 0xA7
     val VERSION = Zdict.VERSION
     const val FLAG_END = 0x01
+    const val FLAG_SEALED = 0x02   // sealed with the school's key (Seal.kt)
     const val HEADER_SIZE = 8
     const val MAX_FRAME_BYTES = 219   // firmware 2.7/2.8 silently drop anything bigger
     const val CHUNK_BYTES = MAX_FRAME_BYTES - HEADER_SIZE
@@ -31,6 +32,7 @@ object Protocol {
     const val NEED = "n"
     const val SUBMIT = "s"
     const val RESULT = "r"
+    const val SHELF = "l"   // hub -> phone: one of the teacher's readings, or that one is deleted
     const val ACK = "k"
     const val NACK = "x"
 
@@ -73,11 +75,11 @@ object Protocol {
         }
     }
 
-    /** Turn a message into frames that each fit one LoRa packet. The last frame carries END. */
-    fun encode(type: String, payload: Map<String, Any?>, msgId: Long? = null): Pair<Long, List<ByteArray>> {
+    /** Turn a message into frames that each fit one LoRa packet. The last frame carries END. With a key, sealed. */
+    fun encode(type: String, payload: Map<String, Any?>, msgId: Long? = null, key: ByteArray? = null): Pair<Long, List<ByteArray>> {
         val id = msgId ?: newMsgId()
         val raw = Json.dumps(listOf(type, payload)).toByteArray(Charsets.UTF_8)
-        val body = compress(raw)
+        val body = compress(raw).let { if (key != null) Seal.seal(it, id, key) else it }
         val chunks = if (body.isEmpty()) listOf(ByteArray(0))
         else (body.indices step CHUNK_BYTES).map { body.copyOfRange(it, minOf(it + CHUNK_BYTES, body.size)) }
         if (chunks.size > MAX_FRAMES) {
@@ -85,7 +87,8 @@ object Protocol {
                 "(about ${MAX_FRAMES * CHUNK_BYTES / 1024} KB compressed)")
         }
         val total = chunks.size
-        val frames = chunks.mapIndexed { seq, chunk -> frame(id, seq, total, chunk, if (seq == total - 1) FLAG_END else 0) }
+        val sealed = if (key != null) FLAG_SEALED else 0
+        val frames = chunks.mapIndexed { seq, chunk -> frame(id, seq, total, chunk, sealed or (if (seq == total - 1) FLAG_END else 0)) }
         return id to frames
     }
 
@@ -108,9 +111,10 @@ object Protocol {
         return copy
     }
 
-    fun frameCount(type: String, payload: Map<String, Any?>): Int = encode(type, payload, 0).second.size
+    fun frameCount(type: String, payload: Map<String, Any?>, sealed: Boolean = false): Int =
+        encode(type, payload, 0, if (sealed) ByteArray(Seal.KEY_BYTES) else null).second.size
 
-    class FrameInfo(val msgId: Long, val seq: Int, val total: Int, val end: Boolean, val data: ByteArray)
+    class FrameInfo(val msgId: Long, val seq: Int, val total: Int, val end: Boolean, val data: ByteArray, val sealed: Boolean = false)
 
     fun parseHeader(frame: ByteArray): FrameInfo {
         if (frame.size < HEADER_SIZE) throw ProtocolError("frame too short")
@@ -123,12 +127,16 @@ object Protocol {
         if (magic != MAGIC) throw ProtocolError("not a MeshLearn frame")
         if (verflags shr 4 != VERSION) throw ProtocolError("unsupported protocol version ${verflags shr 4}")
         if (total == 0 || seq >= total) throw ProtocolError("bad frame numbering")
-        return FrameInfo(msgId, seq, total, (verflags and FLAG_END) != 0, frame.copyOfRange(HEADER_SIZE, frame.size))
+        return FrameInfo(msgId, seq, total, (verflags and FLAG_END) != 0, frame.copyOfRange(HEADER_SIZE, frame.size),
+            (verflags and FLAG_SEALED) != 0)
     }
 
-    fun decodeBody(msgId: Long, body: ByteArray, src: String = ""): Message {
+    fun decodeBody(msgId: Long, body: ByteArray, src: String = "", sealed: Boolean = false,
+                   keys: (Int) -> List<ByteArray> = { emptyList() }): Message {
+        var key: ByteArray? = null
+        val plain = if (sealed) Seal.unseal(body, msgId, keys).also { key = it.second }.first else body
         val parsed = try {
-            Json.parse(String(decompress(body), Charsets.UTF_8))
+            Json.parse(String(decompress(plain), Charsets.UTF_8))
         } catch (e: Json.ParseError) {
             throw ProtocolError("corrupt message body: ${e.message}")
         }
@@ -136,17 +144,18 @@ object Protocol {
         if (pair == null || pair.size != 2) throw ProtocolError("malformed message")
         val type = pair[0] as? String ?: throw ProtocolError("malformed message")
         val payload = pair[1].asMap() ?: throw ProtocolError("malformed message")
-        return Message(msgId, type, payload, src)
+        return Message(msgId, type, payload, src, key)
     }
 }
 
 class ProtocolError(msg: String) : IllegalArgumentException(msg)
 
-data class Message(val msgId: Long, val type: String, val payload: Map<String, Any?>, val src: String = "")
+/** A whole message. key: the school key it was sealed with (null = not sealed). */
+data class Message(val msgId: Long, val type: String, val payload: Map<String, Any?>, val src: String = "", val key: ByteArray? = null)
 
 /** Collects frames from many senders; returns a message once complete, or the missing pieces when a burst ends short. */
-class Assembler(private val timeoutS: Double = 3600.0) {
-    private class Partial(val total: Int) {
+class Assembler(private val timeoutS: Double = 3600.0, private val keys: (Int) -> List<ByteArray> = { emptyList() }) {
+    private class Partial(val total: Int, val sealed: Boolean) {
         val chunks = HashMap<Int, ByteArray>()
         val firstSeen = System.nanoTime()
     }
@@ -161,8 +170,8 @@ class Assembler(private val timeoutS: Double = 3600.0) {
         expire()
         val key = src to info.msgId
         var partial = partials[key]
-        if (partial == null || partial.total != info.total) {
-            partial = Partial(info.total)
+        if (partial == null || partial.total != info.total || partial.sealed != info.sealed) {
+            partial = Partial(info.total, info.sealed)
             partials[key] = partial
         }
         partial.chunks[info.seq] = info.data
@@ -173,7 +182,7 @@ class Assembler(private val timeoutS: Double = 3600.0) {
         partials.remove(key)
         val out = ByteArrayOutputStream()
         for (i in 0 until info.total) out.write(partial.chunks.getValue(i))
-        return AddResult(message = Protocol.decodeBody(info.msgId, out.toByteArray(), src))
+        return AddResult(message = Protocol.decodeBody(info.msgId, out.toByteArray(), src, partial.sealed, keys))
     }
 
     @Synchronized

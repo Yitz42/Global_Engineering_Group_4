@@ -717,8 +717,11 @@ class PhoneLessonsTests(unittest.TestCase):
             self.assertIn("No MeshLearn folder on it yet", page)
             self.assertNotIn("name='dest' checked", re.sub(r"value='[^']*'", "", page).replace("  ", " "))   # an unknown drive is never chosen for you
             self.assertIn("Hill farm", page)
-            self.assertIn("hub laptop itself", self.call("/phones/card?node=p2", ip="192.168.1.9").body.decode())
-        self.call("/phones/card", "POST", {"node": "p2", "dest": dest}, ip="192.168.1.9")     # only from the laptop the card is in
+            self.assertEqual(self.call("/phones/card?node=p2", ip="192.168.1.9").status, 303)   # sign in first
+            with mock.patch.object(self.hub.app, "guard", None):   # as a signed-in teacher on another device
+                self.assertIn("hub laptop itself", self.call("/phones/card?node=p2", ip="192.168.1.9").body.decode())
+        with mock.patch.object(self.hub.app, "guard", None):
+            self.call("/phones/card", "POST", {"node": "p2", "dest": dest}, ip="192.168.1.9")     # only from the laptop the card is in
         self.assertFalse(os.path.exists(dest))
         self.call("/phones/card", "POST", {"node": "p2", "dest": "relative/folder"})
         self.call("/phones/card", "POST", {"node": "p2", "dest": "other", "other": ""})

@@ -112,6 +112,7 @@ class App:
         self.max_body = max_body
         self._routes: List[Tuple[str, re.Pattern, Handler]] = []
         self._server: Optional[ThreadingHTTPServer] = None
+        self.guard: Optional[Callable[[Request], Optional[Response]]] = None   # may answer first, e.g. "sign in"
 
     def route(self, method: str, pattern: str):
         # "<name>" matches one path segment; "<name:path>" matches the rest of the path.
@@ -135,6 +136,10 @@ class App:
         if request.method == "POST" and request.headers.get("Origin", "") == "null":
             # A walled-off activity (zipapps.py) must not be able to press our buttons.
             return Response("Not allowed", status=403, content_type="text/plain")
+        if self.guard:
+            stop = self.guard(request)
+            if stop is not None:
+                return stop
         path_matched = False
         for method, regex, fn in self._routes:
             match = regex.match(request.path)
@@ -253,8 +258,11 @@ def picture(key: str, cls: str = "", own: Optional[Dict[str, dict]] = None) -> s
     return f"<svg class='pic{' ' + cls if cls else ''}' viewBox='0 0 24 24' stroke='{p.get('s', '#1a1a1a')}' aria-hidden='true'>{paths}</svg>"
 
 
-def picture_name(key: str, own: Optional[Dict[str, dict]] = None, lang: str = "") -> str:
-    return ownpics.name_of(own[key], lang) if own and key in own else PICTURES[key]["n"] if key in PICTURES else key
+def picture_name(key: str, own: Optional[Dict[str, dict]] = None, lang: str = "", words: Optional[Strings] = None) -> str:
+    """In the student's language where there is a name for it, else in English."""
+    if own and key in own:
+        return ownpics.name_of(own[key], lang)
+    return (words.pic(key) if words else "") or (PICTURES[key]["n"] if key in PICTURES else key)
 
 
 def pictures_of(spec: str, own: Optional[Dict[str, dict]] = None) -> List[str]:
@@ -267,12 +275,12 @@ def pictures_of(spec: str, own: Optional[Dict[str, dict]] = None) -> List[str]:
     return out[:MAX_PICS]
 
 
-def pictures_html(spec: str, own: Optional[Dict[str, dict]] = None, lang: str = "") -> str:
+def pictures_html(spec: str, own: Optional[Dict[str, dict]] = None, lang: str = "", words: Optional[Strings] = None) -> str:
     """A question's pictures in a frame. Read aloud as the names of what is shown, never how many."""
     keys = pictures_of(spec, own)
     if not keys:
         return ""
-    names = ", ".join(dict.fromkeys(picture_name(k, own, lang) for k in keys))
+    names = ", ".join(dict.fromkeys(picture_name(k, own, lang, words) for k in keys))
     return f"<div class='pics n{len(keys)}' role='img' aria-label='{esc(names)}'>{''.join(picture(k, own=own) for k in keys)}</div>"
 
 

@@ -86,10 +86,16 @@ def cmd_hub(args) -> int:
     os.makedirs(args.data, exist_ok=True)
     transport, retry = _transport(args)
     hub = Hub(os.path.join(args.data, "hub.db"), _messenger_factory(transport, os.path.join(args.data, "outbox.db"), retry))
+    if getattr(args, "no_laptop_pin", False):
+        hub.set_setting("pin_on_laptop", "0")
+        print("The hub laptop no longer asks for a teacher PIN.")
     hub.messenger.start()
     server = hub.app.serve_in_thread(args.host, args.port)
     url = f"http://localhost:{args.port}"
     print(f"Teacher hub on {url}  (radio node: {transport.node_id or 'unknown'})")
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not hub.has_teachers():
+        print("Other devices can fetch lessons, but the teacher pages open only on this laptop until you add a teacher "
+              "on its Teachers page.")
     if args.open:
         print("Leave this window open while you use MeshLearn. To stop the hub, close it or press Ctrl+C.")
         import webbrowser
@@ -249,6 +255,7 @@ def main(argv=None) -> int:
     h.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to reach the dashboard from other devices")
     h.add_argument("--port", type=int, default=8000)
     h.add_argument("--open", action="store_true", help="open the hub in the web browser once it is running")
+    h.add_argument("--no-laptop-pin", action="store_true", help="stop asking for a teacher PIN on the hub laptop itself")
     _add_radio_args(h, "hub", 47001)
     h.set_defaults(func=cmd_hub)
 

@@ -38,6 +38,10 @@ from .hubvoice import HubVoice
 from .hubkolibri import HubKolibri
 from .hublang import HubLanguage
 from .hubstudents import HubStudents
+from .hubteachers import HubTeachers
+from .hubbackup import HubBackup
+from .hubshelf import HubShelf
+from .hubseal import HubSeal
 from .hubpages import HubPages
 from .hubui import HubUI
 from .messenger import Messenger
@@ -81,6 +85,13 @@ CREATE TABLE IF NOT EXISTS released (aid TEXT PRIMARY KEY, at REAL NOT NULL);   
 CREATE TABLE IF NOT EXISTS pictures (key TEXT PRIMARY KEY, data TEXT NOT NULL, added REAL NOT NULL);   -- the school's own (ownpics.py)
 CREATE TABLE IF NOT EXISTS voices (key TEXT PRIMARY KEY, secs REAL NOT NULL, added REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS phrases (lang TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (lang, key));
+CREATE TABLE IF NOT EXISTS shelf (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, version TEXT NOT NULL,
+    updated REAL NOT NULL, gone INTEGER NOT NULL DEFAULT 0);                        -- the teacher's readings (hubshelf.py)
+CREATE TABLE IF NOT EXISTS shelf_held (node_id TEXT NOT NULL, sid TEXT NOT NULL, version TEXT NOT NULL, msg_id INTEGER,
+    PRIMARY KEY (node_id, sid));
+CREATE TABLE IF NOT EXISTS seal_keys (name TEXT PRIMARY KEY, key TEXT NOT NULL, made REAL NOT NULL, current INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS teachers (name TEXT PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, added REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS teacher_sessions (token TEXT PRIMARY KEY, name TEXT NOT NULL, expires REAL NOT NULL);   -- hashed tokens
 """
 
 MAX_NOTE_CHARS = 60   # so it fits in one radio message with the marks
@@ -97,8 +108,9 @@ def _when(ts: Optional[float]) -> str:
     return time.strftime("%b %d, %H:%M", time.localtime(ts)) if ts else "never"
 
 
-class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, HubVoice, HubPages, HubLanguage, HubKolibri, HubStudents):
+class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, HubVoice, HubPages, HubLanguage, HubKolibri, HubStudents, HubTeachers, HubBackup, HubShelf, HubSeal):
     def __init__(self, db_path: str, messenger_factory):
+        self.db_path = db_path
         self.db = Database(db_path, SCHEMA)
         self.messenger: Messenger = messenger_factory(self.on_message)
         self.catalog = cat.Catalog(os.path.join(os.path.dirname(os.path.abspath(db_path)), "catalog.json"))
@@ -119,6 +131,10 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         self._page_routes()
         self._language_routes()
         self._student_routes()
+        self._teacher_routes()
+        self._backup_routes()
+        self._shelf_routes()
+        self._seal_setup()
         self.app.add_route("GET", "/site/<path:path>", lambda req: vendor_response(req.params["path"]))
         threading.Thread(target=self._answers_loop, name="right-answers", daemon=True).start()
 
@@ -270,6 +286,9 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         files["assignments/language.json"] = text(self.language_bundle())
         if self.own_pictures():
             files["assignments/pictures.json"] = text({"pictures": self.own_pictures()})
+        files["assignments/shelf.json"] = text({"shelf": self.shelf_pack()})
+        if self.sealing():
+            files["assignments/seal.json"] = text({"seal": self.seal_bundle()})
         for key, path in self.used_voices().items():
             with open(path, "rb") as fh:
                 files[f"assignments/voice/{os.path.basename(path)}"] = fh.read()
@@ -478,11 +497,13 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
             self.db.execute(
                 "INSERT INTO phones (node_id, name, last_seen, info) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(node_id) DO UPDATE SET last_seen = excluded.last_seen, info = excluded.info",
-                (src, str(p.get("n") or src)[:60], time.time(), json.dumps({k: v for k, v in p.items() if k != "inv"})),
+                (src, str(p.get("n") or src)[:60], time.time(), json.dumps({k: v for k, v in p.items() if k not in ("inv", "L")})),
             )
             if isinstance(p.get("inv"), dict):
                 self.record_inventory(src, p["inv"], complete=True)
                 self._heal(src)
+            if isinstance(p.get("L"), dict):   # phones from before readings never say
+                self.shelf_check_in(src, p["L"])
         elif message.type == protocol.NEED:
             aid = str(p.get("a", ""))[:20]
             if self.current_version(aid):
@@ -558,8 +579,10 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
                             "ON CONFLICT(node_id) DO UPDATE SET last_seen = excluded.last_seen", (node, name, time.time()))
             self.record_inventory(node, {p["i"]: p["v"] for p in pack}, complete=False)
             self.db.execute("UPDATE phones SET copied = ? WHERE node_id = ?", (time.time(), node))
+            self.shelf_copied(node)
         return json_response({"assignments": pack, "courses": self.course_list_for_phones(), "language": self.language_bundle(),
-                              "pictures": self.own_pictures(), "voices": self.voice_list()})
+                              "pictures": self.own_pictures(), "voices": self.voice_list(), "shelf": self.shelf_pack(),
+                              **({"seal": self.seal_bundle()} if self.sealing() else {})})
 
     def pack_zip(self, req: Request) -> Response:
         return Response(self.course_pack_zip(), content_type="application/zip",
@@ -765,9 +788,8 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         # -- plan panel
         pct = min(100, round(100 * used / budget)) if budget else 100
         over = used > budget
-        bar = (f"<div style='height:14px;border-radius:7px;background:var(--line);overflow:hidden' role='img' "
-               f"aria-label='{pct}% of the card used'><div style='height:100%;width:{pct}%;background:"
-               f"{'var(--bad)' if over else 'var(--accent)'}'></div></div>")
+        bar = (f"<span class='meter{' bad' if over else ''}' role='img' aria-label='{pct}% of the card used'>"
+               f"<span style='width:{pct}%'></span></span>")
         def age_note(i):
             if not i.get("ages"):
                 return ""
@@ -777,9 +799,10 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
             return f" · {esc(note)}"
 
         rows = "".join(
-            f"<tr><td>{esc(i['title'])}<div class='muted'>{esc(i['label'])}{age_note(i)}</div></td><td>{self._gb(i['size'])}</td>"
-            f"<td><form method='post' action='/library/remove'><input type='hidden' name='key' value='{esc(i['key'])}'>"
-            f"<input type='hidden' name='back' value='{esc(here)}'><button class='secondary'>Remove</button></form></td></tr>"
+            f"<div><span class='grow'><strong>{esc(i['title'])}</strong><span class='small'>{esc(i['label'])} · "
+            f"{self._gb(i['size'])}{age_note(i)}</span></span>"
+            f"<form method='post' action='/library/remove'><input type='hidden' name='key' value='{esc(i['key'])}'>"
+            f"<input type='hidden' name='back' value='{esc(here)}'><button class='secondary tiny'>Remove</button></form></div>"
             for i in selected.values()
         )
         languages = self.catalog.languages()
@@ -792,34 +815,35 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         )
         short = {v: k for k, v in cat.SHORT_TO_ISO.items()}.get(self.setting("lang"))
         age_boxes = "".join(
-            f"<label class='option' style='display:inline-flex;margin-right:16px'><input type='checkbox' name='ages' value='{key}'"
-            f"{' checked' if key in ages else ''}> {esc(text)}</label>" for key, text, _, _ in library.AGE_GROUPS)
+            f"<label class='cardpick'><input type='checkbox' name='ages' value='{key}'"
+            f"{' checked' if key in ages else ''}><span>{esc(text)}</span></label>" for key, text, _, _ in library.AGE_GROUPS)
+        settings_open = " open" if not rows else ""
         plan = (
-            "<div class='card'>"
-            "<form method='post' action='/library/settings' class='grid'>"
-            f"<div><label for='card_gb'>Card size (GB on the label)</label><input type='number' id='card_gb' name='card_gb' min='1' step='1' value='{esc(self.setting('card_gb'))}'></div>"
-            f"<div><label for='reserve_gb'>Keep free for assignments (GB)</label><input type='number' id='reserve_gb' name='reserve_gb' min='0' step='0.5' value='{esc(self.setting('reserve_gb'))}'></div>"
-            f"<div><label for='lang_set'>School language (<a href='/language'>more</a>)</label>"
-            f"<select id='lang_set' name='lang'>{lang_options}</select></div>"
-            f"<fieldset style='grid-column:1/-1;margin:0'><legend>Students' ages</legend>{age_boxes}</fieldset>"
-            "<div><input type='hidden' name='ages_form' value='1'><button class='secondary'>Save</button></div></form>"
-            f"<p><strong>{self._gb(used)}</strong> chosen of <strong>{self._gb(budget)}</strong> available on the card"
-            + (f" · <span class='bad'>{self._gb(used - budget)} too much: remove something or use a bigger card</span>" if over else "")
-            + f"</p>{bar}"
-            + (f"<table>{rows}</table>" if rows else "<p class='muted'>Nothing chosen yet. Add collections below, or let MeshLearn suggest a starter set.</p>")
-            + "<p>"
-            + (f"<form method='post' action='/library/suggest' style='display:inline'><button class='secondary'>"
+            "<section class='panel'><h2>This card</h2>"
+            f"<div class='row' style='display:flex;justify-content:space-between;gap:8px'><span><strong>{self._gb(used)}</strong> chosen</span>"
+            f"<span class='small'>{self._gb(budget)} available</span></div>{bar}"
+            + (f"<div class='notice warn' style='margin:10px 0 0'>{self._gb(used - budget)} too much: remove something or use a bigger card.</div>" if over else "")
+            + (f"<div class='list' style='margin-top:12px'>{rows}</div>" if rows else
+               "<p class='small'>Nothing chosen yet. Add collections from the list, or let MeshLearn suggest a starter set.</p>")
+            + (f"<form method='post' action='/library/suggest'><button class='secondary wide'>"
                f"{'Replace with' if rows else 'Suggest'} a starter set for {esc(self._ages_text(ages))}</button></form>" if short else
-               "<span class='muted'>Starter sets exist for English, Portuguese and German; pick collections by hand for other languages.</span>")
-            + (" <a class='button' href='/library/download'>Copy to memory card…</a>" if rows else "")
-            + "</p></div>"
+               "<p class='small'>Starter sets exist for English, Portuguese and German; pick collections by hand for other languages.</p>")
+            + f"<details{settings_open} style='margin-top:14px'><summary><strong>Card size, language and ages</strong></summary>"
+            "<form method='post' action='/library/settings'>"
+            f"<label for='card_gb'>Card size (GB on the label)</label><input type='number' id='card_gb' name='card_gb' min='1' step='1' value='{esc(self.setting('card_gb'))}'>"
+            f"<label for='reserve_gb'>Keep free for assignments (GB)</label><input type='number' id='reserve_gb' name='reserve_gb' min='0' step='0.5' value='{esc(self.setting('reserve_gb'))}'>"
+            f"<label for='lang_set'>School language (<a href='/language'>more</a>)</label>"
+            f"<select id='lang_set' name='lang'>{lang_options}</select>"
+            f"<fieldset style='margin:10px 0 0;border:0;padding:0'><legend><strong>Students' ages</strong></legend>{age_boxes}</fieldset>"
+            "<input type='hidden' name='ages_form' value='1'><button class='secondary'>Save</button></form></details>"
+            "</section>"
         )
 
         # -- catalog browser
         if not self.catalog.entries:
-            browse = ("<div class='card'><p>The list of available collections has not been downloaded yet. "
+            browse = ("<section class='panel'><p>The list of available collections has not been downloaded yet. "
                       "Connect this laptop to the internet once, then:</p>"
-                      "<form method='post' action='/library/refresh'><button>Download the list (about 5 MB)</button></form></div>")
+                      "<form method='post' action='/library/refresh'><button>Download the list (about 5 MB)</button></form></section>")
         else:
             try:
                 min_level = int(level)
@@ -838,17 +862,17 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
             kind_filter = "<option value=''>All kinds</option>" + "".join(
                 f"<option{' selected' if k == kind else ''}>{esc(k)}</option>" for k in self.catalog.labels(lang, min_level) + ["Tools"])
             school = [self.school_language()] + self.other_languages()
-            by_language = ("<p>Books and courses in: " + " ".join(
-                f"<a class='button{'' if c == lang else ' secondary'}' href='/library?{esc(urlencode({'lang': c}))}'>"
-                f"{esc(cat.language_name(c))}</a>" for c in school) + "</p>") if len(school) > 1 else ""
+            by_language = ("<nav class='tabs' aria-label='Language'>" + "".join(
+                f"<a href='/library?{esc(urlencode({'lang': c}))}'{' aria-current=page' if c == lang else ''}>"
+                f"{esc(cat.language_name(c))}</a>" for c in school) + "</nav>") if len(school) > 1 else ""
             filters = (
-                by_language + "<form method='get' action='/library' class='card grid'>"
+                by_language + "<form method='get' action='/library' class='panel libfilters'>"
                 f"<div><label for='q'>Search</label><input type='text' id='q' name='q' value='{esc(query)}' placeholder='e.g. math, biology, chemistry'></div>"
                 f"<div><label for='lang'>Language</label><select id='lang' name='lang'>{lang_filter}</select></div>"
                 f"<div><label for='level'>Show</label><select id='level' name='level'>{level_filter}</select></div>"
                 f"<div><label for='kind'>Kind</label><select id='kind' name='kind'>{kind_filter}</select></div>"
                 f"<div><label for='agefit'>Ages ({esc(self._ages_text(ages))})</label><select id='agefit' name='agefit'>{age_filter}</select></div>"
-                "<div><label>&nbsp;</label><button>Filter</button></div></form>"
+                "<div><button>Filter</button></div></form>"
             )
             items = ""
             g = cat.gutenberg_choice()["item"]
@@ -885,27 +909,30 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
                     params = {k: v for k, v in {"lang": lang, "level": level, "kind": kind, "q": query, "agefit": agefit}.items() if v}
                     params["page"] = p
                     return f"<a class='button secondary' href='/library?{esc(urlencode(params))}'>{text}</a>"
-                nav = (f"<p>{link(page_no - 1, '← Previous') if page_no > 1 else ''} "
-                       f"<span class='muted'>Page {page_no} of {pages}</span> {link(page_no + 1, 'Next →') if page_no < pages else ''}</p>")
+                nav = (f"<div class='acts' style='align-items:center;margin-top:12px'>{link(page_no - 1, '← Previous') if page_no > 1 else ''} "
+                       f"<span class='small'>Page {page_no} of {pages}</span> {link(page_no + 1, 'Next →') if page_no < pages else ''}</div>")
             when = time.strftime("%b %d, %Y", time.localtime(self.catalog.fetched_at)) if self.catalog.fetched_at else "?"
             no_kolibri = ("" if any(e["category"] == "kolibri" for e in self.catalog.entries) else
-                          "<p class='muted'>Kolibri courses, such as Khan Academy in many languages, can be listed too: "
+                          "<p class='small'>Kolibri courses, such as Khan Academy in many languages, can be listed too: "
                           "press <strong>Update the list</strong>.</p>")
             browse = (
                 filters + no_kolibri
-                + f"<p class='muted'>{len(groups)} collection{'' if len(groups) == 1 else 's'} match · list from {when} · "
-                "<form method='post' action='/library/refresh' style='display:inline'><button class='secondary'>Update the list</button></form></p>"
-                + (f"<table><tr><th>Collection</th><th>Add to card</th></tr>{items}</table>" if items else "<p class='muted'>Nothing matches.</p>")
+                + f"<div class='acts' style='align-items:center;margin:12px 0'><span class='small'>{len(groups)} collection{'' if len(groups) == 1 else 's'} "
+                f"match · list from {when}</span>"
+                "<form method='post' action='/library/refresh'><button class='secondary tiny'>Update the list</button></form></div>"
+                + (f"<div class='list libitems'>{items}</div>" if items else "<p class='small'>Nothing matches.</p>")
                 + nav
             )
         body = (
-            (f"<p class='good' role='status'>{esc(notice)}</p>" if notice else "")
-            + "<p class='muted'>Choose what goes on each phone's memory card, from Kiwix and Kolibri. Material that suits the students' ages and "
-            "learning material are listed first. Age ranges come from each collection's name and description. "
-            "Everything is free and works without internet once it is on the card.</p>"
-            + "<h2>This card</h2>" + plan + "<h2>Available collections</h2>" + browse
+            (f"<div class='notice' role='status'>{esc(notice)}</div>" if notice else "")
+            + "<div class='cols'><div class='col wide'><h2 style='margin-top:0'>Available collections</h2>" + browse
+            + "<p class='small'>Material that suits the students' ages, and learning material, are listed first. Age ranges come from "
+            "each collection's name and description. Everything is free and works without internet once it is on the card.</p></div>"
+            + f"<aside class='col'>{self.shelf_panel()}{plan}</aside></div>"
         )
-        return Response(self._page("Card library", body))
+        action = "<a class='button' href='/phones/card'>Fill a memory card</a>" if rows else ""
+        return Response(self._page("Card library", body, sub="Books, encyclopedias and courses for each phone's memory card, from Kiwix and Kolibri",
+                                   action=action))
 
     def _library_row(self, title, summary, label, level, lang, options, here, show_lang,
                      ages=None, age_est=False, fits=True, channel=None, selected=None) -> str:
@@ -924,21 +951,21 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         buttons = ""
         if channel:
             n = sum(1 for key in selected if key.startswith(channel["name"] + ":"))
-            buttons = (f"<a class='button secondary' href='/library/kolibri?id={esc(channel['channel'])}'>Choose topics…</a>"
-                       + (f" <span class='good'>✓ {n} chosen</span>" if n else "")
-                       + f"<div class='muted'>from Kolibri · {self._gb(channel['size'])} for everything</div>")
+            buttons = (f"<a class='button secondary tiny' href='/library/kolibri?id={esc(channel['channel'])}'>Choose topics…</a>"
+                       + (f" <span class='level good'>✓ {n} chosen</span>" if n else "")
+                       + f"<span class='small'>from Kolibri · {self._gb(channel['size'])} for everything</span>")
         for item, text, chosen in options:
             if chosen:
                 buttons += (f"<form method='post' action='/library/remove' style='display:inline'>"
                             f"<input type='hidden' name='key' value='{esc(item['key'])}'><input type='hidden' name='back' value='{esc(here)}'>"
-                            f"<button aria-pressed='true'>✓ {esc(text)} · {self._gb(item['size'])}</button></form>")
+                            f"<button class='tiny' aria-pressed='true'>✓ {esc(text)} · {self._gb(item['size'])}</button></form>")
             else:
                 buttons += (f"<form method='post' action='/library/add' style='display:inline'>"
                             f"<input type='hidden' name='key' value='{esc(item['key'])}'><input type='hidden' name='back' value='{esc(here)}'>"
-                            f"<button class='secondary'>{esc(text)} · {self._gb(item['size'])}</button></form>")
-        return (f"<tr><td><strong>{esc(title)}</strong> <span class='pill {badge_class}'>{esc(label)}</span>{age_badge}"
-                f"{' <span class=muted>· ' + esc(langs) + '</span>' if langs else ''}"
-                f"<div class='muted'>{esc(summary[:160])}</div></td><td>{buttons}</td></tr>")
+                            f"<button class='secondary tiny'>{esc(text)} · {self._gb(item['size'])}</button></form>")
+        return (f"<div class='libitem'><span class='grow'><span><strong>{esc(title)}</strong> <span class='pill {badge_class}'>{esc(label)}</span>{age_badge}"
+                f"{' <span class=small>· ' + esc(langs) + '</span>' if langs else ''}</span>"
+                f"<span class='small'>{esc(summary[:160])}</span></span><span class='acts'>{buttons}</span></div>")
 
     def library_settings(self, req: Request) -> Response:
         for key in ("card_gb", "reserve_gb"):
@@ -1011,34 +1038,34 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
             pct = round(100 * p["done"] / p["total"]) if p["total"] else 0
             body = (
                 "<meta http-equiv='refresh' content='3'>"
-                f"<div class='card'><p><strong>Copying to {esc(p['library_dir'])}</strong></p>"
+                f"<section class='panel'><p><strong>Copying to {esc(p['library_dir'])}</strong></p>"
                 f"<p>{self._gb(p['done'])} of {self._gb(p['total'])} ({pct}%)</p>"
-                f"<div style='height:14px;border-radius:7px;background:var(--line);overflow:hidden' role='progressbar' "
-                f"aria-valuenow='{pct}' aria-valuemin='0' aria-valuemax='100'><div style='height:100%;width:{pct}%;background:var(--accent)'></div></div>"
-                f"<p class='muted'>Now: {esc(p['current'])}</p>"
+                f"<span class='meter' role='progressbar' aria-valuenow='{pct}' aria-valuemin='0' aria-valuemax='100'><span style='width:{pct}%'></span></span>"
+                f"<p class='small'>Now: {esc(p['current'])}</p>"
                 f"<p>Finished: {esc(', '.join(p['finished'])) or 'none yet'}</p>"
-                "<form method='post' action='/library/download/cancel'><button class='secondary'>Stop (you can resume later)</button></form></div>"
+                "<form method='post' action='/library/download/cancel'><button class='secondary'>Stop (you can resume later)</button></form></section>"
             )
             return Response(self._page("Copying to the card", body))
         status = ""
         if job:
             p = job.progress()
             if p["state"] == "done":
-                status = (f"<p class='good' role='status'>Done: copied {len(p['finished'])} collections to {esc(p['library_dir'])}. "
-                          "Put the card back in the phone; its Library page lists everything.</p>")
+                status = (f"<div class='notice' role='status'>Done: copied {len(p['finished'])} collections to {esc(p['library_dir'])}. "
+                          "Put the card back in the phone; its Library page lists everything.</div>")
             elif p["state"] == "cancelled":
-                status = "<p class='warn' role='status'>Stopped. Start again to resume where it left off.</p>"
+                status = "<div class='notice warn' role='status'>Stopped. Start again to resume where it left off.</div>"
             elif p["state"] == "failed":
-                status = f"<p class='bad' role='alert'>Copy failed: {esc(p['error'])}. Start again to resume.</p>"
+                status = f"<div class='notice warn' role='alert'>Copy failed: {esc(p['error'])}. Start again to resume.</div>"
         notice = req.query.get("msg", "")
         dest = self.setting("dest")
         free = cat.free_bytes(dest) if dest else None
         space = f" · {self._gb(free)} free there" if free is not None else ""
         body = (
-            status + (f"<p class='bad' role='alert'>{esc(notice)}</p>" if notice else "")
+            status + (f"<div class='notice warn' role='alert'>{esc(notice)}</div>" if notice else "")
             + f"<p>{len(selected)} collections, <strong>{self._gb(total)}</strong> in total. "
-            "<a href='/library'>Change the selection</a></p>"
-            "<div class='card'><ol>"
+            "<a href='/library'>Change the selection</a>. To put lessons on the card as well, use "
+            "<a href='/phones/card'>Fill a memory card</a>.</p>"
+            "<section class='panel'><ol>"
             "<li>Put the phone's microSD card in this laptop's card reader.</li>"
             "<li>Enter the phone's MeshLearn folder on the card. With the MeshLearn app this is "
             "<code>&lt;card&gt;/Android/data/org.meshlearn.phone/files/meshlearn</code> (with Termux, "
@@ -1047,8 +1074,8 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
             "<form method='post' action='/library/download'>"
             f"<label for='dest'>MeshLearn folder on the card{space}</label>"
             f"<input type='text' id='dest' name='dest' value='{esc(dest)}' placeholder='/Volumes/SDCARD/Android/data/org.meshlearn.phone/files/meshlearn' required>"
-            "<button>Start copying</button></form></div>"
-            "<p class='muted'>Needs internet on this laptop. Files that are already on the card are skipped.</p>"
+            "<button>Start copying</button></form></section>"
+            "<p class='small'>Needs internet on this laptop. Files that are already on the card are skipped.</p>"
         )
         return Response(self._page("Copy to memory card", body))
 

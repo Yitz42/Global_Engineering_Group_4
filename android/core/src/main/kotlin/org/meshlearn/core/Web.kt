@@ -96,8 +96,9 @@ object Html {
     private const val MAX_PICS = 12
 
     fun hasPicture(key: String): Boolean = key in PICTURES
-    fun pictureName(key: String, own: Map<String, Map<String, Any?>> = emptyMap(), lang: String = ""): String =
-        own[key]?.let { OwnPics.nameOf(it, lang) } ?: PICTURES[key].asMap()?.get("n")?.toString() ?: key
+    /** In the student's language where there is a name for it, else in English. */
+    fun pictureName(key: String, own: Map<String, Map<String, Any?>> = emptyMap(), lang: String = "", words: Strings? = null): String =
+        own[key]?.let { OwnPics.nameOf(it, lang) } ?: words?.pic(key)?.ifEmpty { null } ?: PICTURES[key].asMap()?.get("n")?.toString() ?: key
 
     fun pictureStroke(key: String): String = (PICTURES[key].asMap()?.get("s") ?: "#1a1a1a").toString()
 
@@ -121,10 +122,10 @@ object Html {
     }.take(MAX_PICS)
 
     /** A question's pictures in a frame. Read aloud as the names of what is shown, never how many. */
-    fun picturesHtml(spec: String, own: Map<String, Map<String, Any?>> = emptyMap(), lang: String = ""): String {
+    fun picturesHtml(spec: String, own: Map<String, Map<String, Any?>> = emptyMap(), lang: String = "", words: Strings? = null): String {
         val keys = picturesOf(spec, own)
         if (keys.isEmpty()) return ""
-        val names = keys.distinct().joinToString(", ") { pictureName(it, own, lang) }
+        val names = keys.distinct().joinToString(", ") { pictureName(it, own, lang, words) }
         return "<div class='pics n${keys.size}' role='img' aria-label='${esc(names)}'>${keys.joinToString("") { picture(it, own = own) }}</div>"
     }
 

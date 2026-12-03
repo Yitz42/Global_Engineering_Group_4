@@ -26,7 +26,11 @@ class HubLanguage:
     def phrases(self, code: str) -> Dict[str, str]:
         """The teacher's own words for a language (not the language's name and direction)."""
         return {r["key"]: r["text"] for r in self.db.all("SELECT key, text FROM phrases WHERE lang = ?", (code,))
-                if not r["key"].startswith("_")}
+                if not r["key"].startswith(("_", "pic."))}
+
+    def own_picture_names(self, code: str) -> Dict[str, str]:
+        """Names the teacher gave the picture library's pictures in a language, by picture."""
+        return {r["key"][4:]: r["text"] for r in self.db.all("SELECT key, text FROM phrases WHERE lang = ? AND key LIKE 'pic.%'", (code,))}
 
     def _meta(self, code: str) -> Tuple[str, str]:
         rows = {r["key"]: r["text"] for r in self.db.all(
@@ -38,7 +42,8 @@ class HubLanguage:
         base = lang.bundled().get(code, {})
         country = self.setting("country")
         return lang.build_pack(code, self.phrases(code), name=name or lang.regional(code, country).get("name")
-                               or base.get("name") or cat.language_name(code), direction=direction, country=country)
+                               or base.get("name") or cat.language_name(code), direction=direction, country=country,
+                               pictures=self.own_picture_names(code))
 
     def school_language(self) -> str:
         code = self.setting("lang")

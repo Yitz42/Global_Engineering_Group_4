@@ -29,3 +29,42 @@ class Database:
     def one(self, sql: str, params: Iterable[Any] = ()) -> Optional[sqlite3.Row]:
         with self._lock:
             return self._conn.execute(sql, tuple(params)).fetchone()
+
+    def copy_to(self, path: str) -> None:
+        """A consistent copy of the whole database in a new file, even while others write."""
+        dest = sqlite3.connect(path)
+        try:
+            with self._lock:
+                self._conn.backup(dest)
+        finally:
+            dest.close()
+
+    def replace_from(self, path: str, tables: List[str]) -> int:
+        """Swap these tables' rows for another database's, in one go: all of them or none. Columns only one side has
+        are left at their defaults. Returns the rows copied."""
+        src = sqlite3.connect(path)
+        src.row_factory = sqlite3.Row
+        copied = 0
+        try:
+            with self._lock:
+                try:
+                    self._conn.execute("BEGIN")
+                    for table in tables:
+                        mine = [r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")]
+                        theirs = [r[1] for r in src.execute(f"PRAGMA table_info({table})")]
+                        self._conn.execute(f"DELETE FROM {table}")
+                        cols = [c for c in theirs if c in mine]
+                        if not cols:
+                            continue
+                        names = ", ".join(cols)
+                        rows = src.execute(f"SELECT {names} FROM {table}").fetchall()
+                        self._conn.executemany(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})",
+                                               [tuple(r) for r in rows])
+                        copied += len(rows)
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
+        finally:
+            src.close()
+        return copied

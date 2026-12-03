@@ -32,6 +32,7 @@ class Phone(
     var kiwixUrl = kiwixUrl.trimEnd('/')
     val db: Db
     val messenger: Messenger
+    val seal: PhoneSeal
     val app = App()
     private val flushLock = Object()
     @Volatile private var flushNow = false
@@ -61,6 +62,8 @@ class Phone(
         loadPictures()
         loadLanguage()
         messenger = messengerFactory(::onMessage)
+        seal = PhoneSeal(db)
+        messenger.sealer = seal
         loadPackFolder()
         routes()
     }
@@ -102,8 +105,31 @@ class Phone(
         messenger.dropPending(hubId, Protocol.HELLO)
         messenger.send(hubId, Protocol.HELLO, linkedMapOf(
             "n" to name, "f" to dataDir.usableSpace / (1024 * 1024), "l" to libraryItems().size.toLong(),
-            "sw" to VERSION, "inv" to inventory(),
+            "sw" to VERSION, "inv" to inventory(), "L" to shelfVersions(),
         ))
+    }
+
+    // -- the teacher's readings (hubshelf.py) ------------------------------------
+
+    fun shelfVersions(): Map<String, String> = db.all("SELECT id, version FROM shelf").associate { it.str("id")!! to it.str("version")!! }
+
+    fun importReading(item: Map<String, Any?>?): Boolean {
+        val id = item?.get("i") as? String ?: return false
+        if (!Regex("[A-Za-z0-9_-]{1,20}").matches(id)) return false
+        if (truthy(item["del"])) return db.execute("DELETE FROM shelf WHERE id = ?", id) > 0
+        val title = (item["T"] as? String ?: "").take(80)
+        val text = (item["x"] as? String ?: "").take(3000)
+        if (title.isEmpty() || text.isEmpty()) return false
+        db.execute("INSERT OR REPLACE INTO shelf (id, title, text, version, added) VALUES (?, ?, ?, ?, ?)",
+            id, title, text, (item["v"] as? String ?: "").take(16), Messenger.now())
+        return true
+    }
+
+    /** A course pack's readings are all of them: any others were deleted on the hub. */
+    fun importShelf(items: Any?) {
+        val list = items.asList() ?: return
+        val keep = list.mapNotNull { it.asMap() }.filter { importReading(it) }.map { it["i"].toString() }.toSet()
+        for (r in db.all("SELECT id FROM shelf")) if (r.str("id") !in keep) db.execute("DELETE FROM shelf WHERE id = ?", r.str("id"))
     }
 
     // -- the school's own pictures --------------------------------------------
@@ -294,6 +320,22 @@ class Phone(
                 log.warning("skipping unreadable language.json in the course pack")
             }
         }
+        val sealFile = File(packDir, "seal.json")
+        if (sealFile.exists()) {
+            try {
+                seal.import(Json.parse(sealFile.readText(Charsets.UTF_8)).asMap()?.get("seal"))
+            } catch (e: Exception) {
+                log.warning("skipping unreadable seal.json in the course pack")
+            }
+        }
+        val shelfFile = File(packDir, "shelf.json")
+        if (shelfFile.exists()) {
+            try {
+                importShelf(Json.parse(shelfFile.readText(Charsets.UTF_8)).asMap()?.get("shelf"))
+            } catch (e: Exception) {
+                log.warning("skipping unreadable shelf.json in the course pack")
+            }
+        }
         val picturesFile = File(packDir, "pictures.json")
         if (picturesFile.exists()) {
             try {
@@ -303,7 +345,7 @@ class Phone(
             }
         }
         for (f in (packDir.listFiles() ?: emptyArray()).sortedBy { it.name }) {
-            if (!f.name.endsWith(".json") || f.name in setOf("courses.json", "language.json", "pictures.json")) continue
+            if (!f.name.endsWith(".json") || f.name in setOf("courses.json", "language.json", "pictures.json", "shelf.json", "seal.json")) continue
             try {
                 val packed = Json.parse(f.readText()).asMap() ?: continue
                 if (importAssignment(packed)) count++
@@ -329,6 +371,8 @@ class Phone(
         importCourses(data["courses"].asList() ?: emptyList())
         importLanguage(data["language"])
         importPictures(data["pictures"])
+        if ("shelf" in data) importShelf(data["shelf"])
+        if ("seal" in data) seal.import(data["seal"])
         data["voices"].asMap()?.let { syncVoices(hubUrl, it) }
         return (data["assignments"].asList() ?: emptyList()).count { p -> p.asMap()?.let { importAssignment(it) } == true }
     }
@@ -348,6 +392,7 @@ class Phone(
         val p = message.payload
         when (message.type) {
             Protocol.ASSIGN -> p["a"].asMap()?.let { importAssignment(it, open = truthy(p["o"]), due = p["d"] as? String) }
+            Protocol.SHELF -> importReading(p)
             Protocol.OPEN -> {
                 val aid = p["a"]?.let { pyStr(it) } ?: ""
                 val version = p["v"]?.let { pyStr(it) } ?: ""
@@ -555,6 +600,7 @@ class Phone(
         app.add("GET", "/results", ::results)
         app.add("GET", "/library", ::library)
         app.add("GET", "/library/files/<path:path>", ::libraryFile)
+        app.add("GET", "/library/teacher/<sid>", ::teacherReading)
         app.add("GET", "/voice/<key>") { Voices.response(voices, it.params["key"] ?: "") }
         app.add("GET", "/status") { status(it) }
         app.add("POST", "/status/sync", ::statusSync)
@@ -922,7 +968,7 @@ class Phone(
             val points = (q["points"] as? Number)?.toDouble() ?: 1.0
             val pointsText = if (points == 1.0) w("form.points.one") else w("form.points.other", "n" to g(points))
             val legend = "<legend><span class='qnum'>${esc(w("form.qnum", "i" to i, "n" to n, "points" to pointsText))}</span>" +
-                "${esc(q["prompt"])}</legend>" + Html.picturesHtml(q["pic"]?.toString() ?: "", own, w.code)
+                "${esc(q["prompt"])}</legend>" + Html.picturesHtml(q["pic"]?.toString() ?: "", own, w.code, w)
             val cls = if (err != null) "q bad" else "q"
             val info = questionInfo(a, q, i, w)
             val flag = "<label class='flag unsure'><input type='checkbox' name='unsure-$qid' value='1'" +
@@ -1293,6 +1339,11 @@ class Phone(
             }
         } else {
             body.append(keepReading(student(req) ?: "", w))
+            val readings = db.all("SELECT id, title FROM shelf ORDER BY added DESC")
+            if (readings.isNotEmpty()) {
+                body.append("<h2>${esc(w("library.from_teacher"))}</h2>")
+                for (r in readings) body.append(libraryCard("/library/teacher/" + quote(r.str("id")!!), r.str("title")!!, w("library.from_teacher"), "html"))
+            }
             val shelves = items.mapNotNull { it["shelf"]?.toString()?.ifEmpty { null } }.groupingBy { it }.eachCount().toSortedMap()
             if (shelves.isNotEmpty()) {
                 body.append("<h2>${esc(w("library.courses"))}</h2>")
@@ -1300,9 +1351,24 @@ class Phone(
             }
             body.append(libraryGroups(w, items.filter { it["shelf"]?.toString().isNullOrEmpty() }, byName = true))
         }
-        if (items.isEmpty()) body.append("<p class='muted'>${esc(w("library.nothing"))}</p>")
+        if (items.isEmpty() && !(query.isEmpty() && shelf.isEmpty() && db.one("SELECT 1 AS x FROM shelf LIMIT 1") != null)) {
+            body.append("<p class='muted'>${esc(w("library.nothing"))}</p>")
+        }
         body.append("<p class='meta'><a href='/about'>${esc(w("about.title"))}</a></p>")
         return Response(page(req, w("library.title"), body.toString()))
+    }
+
+    /** One of the teacher's readings: paragraphs, and headings where a line starts with #. */
+    fun teacherReading(req: Request): Response {
+        val w = words(req)
+        val row = db.one("SELECT * FROM shelf WHERE id = ?", req.params["sid"] ?: "") ?: return Response.redirect("/library")
+        val parts = row.str("text")!!.split(Regex("\n\\s*\n")).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("") { block ->
+            if (block.startsWith("#")) "<h2>${esc(block.trimStart('#').trim())}</h2>"
+            else "<p>" + block.split("\n").joinToString("<br>") { esc(it) } + "</p>"
+        }
+        val body = "<p class='meta'><a href='/library'>${esc(w("library.back"))}</a> · ${esc(w("library.from_teacher"))}</p>" +
+            "<article class='card teacher-reading' lang='${esc(w.tag)}'>$parts</article>"
+        return Response(page(req, row.str("title")!!, body))
     }
 
     /** The last thing this student opened in the library. */
@@ -1474,7 +1540,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS newcomers (name TEXT PRIMARY KEY, pic TEXT NOT NULL, look TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reading (
     student TEXT PRIMARY KEY, file TEXT NOT NULL, title TEXT NOT NULL, collection TEXT NOT NULL, at REAL NOT NULL
-)"""
+);
+CREATE TABLE IF NOT EXISTS shelf (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, version TEXT NOT NULL, added REAL NOT NULL)"""
 
         /** Python's str.capitalize(): first letter upper, the rest lower. */
         fun capitalize(s: String) = if (s.isEmpty()) s else s.substring(0, 1).uppercase() + s.substring(1).lowercase()

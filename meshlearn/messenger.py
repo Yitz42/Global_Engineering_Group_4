@@ -13,6 +13,11 @@ Lost pieces are resent selectively:
   with an ACK if it already has the whole message. One packet instead of all.
 
 The receiver acknowledges every complete message and ignores duplicates.
+
+With a sealer (hubseal.py, phoneseal.py) messages are sealed with the school's key
+(protocol.py). The key chosen for a message is kept with it, so every resend is
+the same bytes. The sealer also says when an unsealed message must be refused: a
+radio that has once sealed to us never sends unsealed, so that would be a fake.
 """
 
 from __future__ import annotations
@@ -39,7 +44,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     next_try REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     resend TEXT,
-    created REAL NOT NULL
+    created REAL NOT NULL,
+    seal TEXT                      -- name of the school key it is sealed with (NULL = not sealed)
 );
 CREATE TABLE IF NOT EXISTS seen (
     src TEXT NOT NULL,
@@ -62,6 +68,7 @@ class Messenger:
         max_retry_s: float = 600.0,
         max_attempts: int = 50,
         poll_s: float = 0.25,
+        sealer=None,
     ):
         self.transport = transport
         self.on_message = on_message
@@ -72,9 +79,14 @@ class Messenger:
         self.frames_sent = 0
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.executescript(SCHEMA)
+        try:
+            self._db.execute("ALTER TABLE outbox ADD COLUMN seal TEXT")   # outboxes from before sealing
+        except sqlite3.OperationalError:
+            pass
         self._lock = threading.Lock()
         self._wake = threading.Event()
-        self._assembler = protocol.Assembler()
+        self.sealer = sealer
+        self._assembler = protocol.Assembler(keys=self._open_keys)
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
@@ -93,13 +105,26 @@ class Messenger:
             self._thread.join(timeout=5)
         self.transport.close()
 
+    # -- sealing ------------------------------------------------------------
+
+    def _open_keys(self, kid: int) -> List[bytes]:
+        return self.sealer.open_keys(kid) if self.sealer else []
+
+    def _send_key(self, dest: str):
+        """(name, key) to seal a new message to dest with, or None."""
+        return self.sealer.send_key(dest) if self.sealer else None
+
+    def _key_named(self, name: Optional[str]) -> Optional[bytes]:
+        return self.sealer.key_named(name) if self.sealer and name else None
+
     def send(self, dest: str, msg_type: str, payload: dict) -> int:
         """Queue a message for reliable delivery and return its id."""
-        msg_id, _ = protocol.encode(msg_type, payload)  # fail fast if it is too big
+        chosen = self._send_key(dest)
+        msg_id, _ = protocol.encode(msg_type, payload, key=chosen[1] if chosen else None)  # fail fast if it is too big
         with self._lock:
             self._db.execute(
-                "INSERT INTO outbox (msg_id, dest, type, payload, created) VALUES (?, ?, ?, ?, ?)",
-                (msg_id, dest, msg_type, json.dumps(payload), time.time()),
+                "INSERT INTO outbox (msg_id, dest, type, payload, created, seal) VALUES (?, ?, ?, ?, ?, ?)",
+                (msg_id, dest, msg_type, json.dumps(payload), time.time(), chosen[0] if chosen else None),
             )
             self._db.commit()
         self._wake.set()
@@ -158,14 +183,20 @@ class Messenger:
         now = time.time()
         with self._lock:
             due = self._db.execute(
-                "SELECT msg_id, dest, type, payload, attempts, resend FROM outbox "
+                "SELECT msg_id, dest, type, payload, attempts, resend, seal FROM outbox "
                 "WHERE status = 'pending' AND next_try <= ? ORDER BY created LIMIT 5",
                 (now,),
             ).fetchall()
-        for msg_id, dest, msg_type, payload, attempts, resend in due:
+        for msg_id, dest, msg_type, payload, attempts, resend, seal_name in due:
             if not self._running:
                 return
-            _, frames = protocol.encode(msg_type, json.loads(payload), msg_id=msg_id)
+            key = self._key_named(seal_name)
+            if seal_name and key is None:   # that key is gone: nobody could open this any more
+                with self._lock:
+                    self._db.execute("UPDATE outbox SET status = 'failed' WHERE msg_id = ?", (msg_id,))
+                    self._db.commit()
+                continue
+            _, frames = protocol.encode(msg_type, json.loads(payload), msg_id=msg_id, key=key)
             if attempts == 0:
                 burst = frames                                   # first try: everything
             elif resend:
@@ -195,7 +226,8 @@ class Messenger:
 
     def _send_control(self, msg_type: str, payload: dict, dest: str) -> None:
         """ACK/NACK: fire and forget (a lost one is covered by the sender's probe)."""
-        _, frames = protocol.encode(msg_type, payload)
+        chosen = self._send_key(dest)
+        _, frames = protocol.encode(msg_type, payload, key=chosen[1] if chosen else None)
         try:
             for frame in frames:
                 self._transmit(frame, dest)
@@ -228,6 +260,9 @@ class Messenger:
             return
         message = result.message
         if message is None:
+            return
+        if self.sealer and not self.sealer.heard(src, message.key):
+            log.info("refusing an unsealed %s message from %s, which seals its messages", message.type, src)
             return
         if message.type == protocol.ACK:
             with self._lock:

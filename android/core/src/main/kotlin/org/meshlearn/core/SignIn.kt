@@ -127,7 +127,7 @@ class SignIn(private val phone: Phone, private val db: Db, private val page: (Re
         }
         if (ways[p.look] == "secret") {
             val buttons = secretChoices(p).joinToString("") {
-                "<button name='secret' value='${esc(it)}' aria-label='${esc(Html.pictureName(it))}'>${picture(it)}</button>"
+                "<button name='secret' value='${esc(it)}' aria-label='${esc(Html.pictureName(it, words = w))}'>${picture(it)}</button>"
             }
             return Response(page(req, p.name, "$head<p class='lead'>${esc(w("signin.secret"))}</p>$note" +
                 "<form method='post' action='/who' class='secrets'>$hidden$buttons</form>$back"))

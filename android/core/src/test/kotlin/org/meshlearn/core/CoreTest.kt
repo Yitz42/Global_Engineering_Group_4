@@ -1,6 +1,8 @@
 package org.meshlearn.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -128,6 +130,71 @@ class CoreTest {
             if (System.currentTimeMillis() > end) throw AssertionError("timed out")
             Thread.sleep(50)
         }
+    }
+
+    @Test fun sealsLikePython() {
+        val key = ByteArray(32) { it.toByte() }
+        assertEquals(1, Seal.keyId(key))
+        assertEquals("5982d5b8", Seal.keyName(key))   // the same as protocol.key_name in Python
+        val payload = mapOf("s" to listOf(mapOf("u" to "Amani", "x" to mapOf("q1" to "7"))))
+        val (_, frames) = Protocol.encode(Protocol.SUBMIT, payload, 305419896L, key)
+        val hex = frames.single().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        assertEquals("a72312345678000101b97e9add0317a84a254559cdb44d2ecd5045bf0137fba1a7f1f3b91ac77722e24779f7", hex)   // Python's bytes
+        val opened = Assembler(keys = { if (it == 1) listOf(key) else emptyList() }).add(frames[0], "p1").message!!
+        assertEquals("Amani", opened.payload["s"].asList()!![0].asMap()!!["u"])
+        assertTrue(opened.key.contentEquals(key))
+        assertThrows(ProtocolError::class.java) { Assembler().add(frames[0], "p1") }
+        val bad = frames[0].copyOf().also { it[12] = (it[12].toInt() xor 1).toByte() }
+        assertThrows(ProtocolError::class.java) { Assembler(keys = { listOf(key) }).add(bad, "p1") }
+    }
+
+    @Test fun sealedMessagesBetweenHubAndPhone() {
+        val link = Link(0.0, 3)
+        val dir = tmp()
+        val key = ByteArray(32) { (it * 7).toByte() }
+        val hubGot = ArrayList<Message>()
+        val hubSeal = object : Sealer {
+            override fun sendKey(dest: String) = Seal.keyName(key) to key
+            override fun keyNamed(name: String) = if (name == Seal.keyName(key)) key else null
+            override fun openKeys(kid: Int) = if (kid == Seal.keyId(key)) listOf(key) else emptyList()
+            override fun heard(src: String, key: ByteArray?) = key != null
+        }
+        val hub = Messenger(link.node("hub"), db(dir, "hub.db"), { synchronized(hubGot) { hubGot.add(it) } }, retryS = 0.5).apply { sealer = hubSeal }
+        val phone = Phone(File(dir, "phone"), "hub", "Test phone", { f, s -> JdbcDb(f.path, s) },
+            { h -> Messenger(link.node("phone-1"), db(dir, "outbox.db"), h, retryS = 0.5) }, batchS = 0.2)
+        assertFalse(phone.seal.sealed())
+        File(phone.packDir, "seal.json").apply { parentFile.mkdirs() }.writeText(Json.dumps(mapOf("seal" to mapOf("n" to "x",
+            "k" to key.joinToString("") { "%02x".format(it.toInt() and 0xFF) }))))
+        phone.loadPackFolder()
+        assertTrue(phone.seal.sealed())
+        hub.start(); phone.start()
+        phone.sayHello()
+        waitFor { synchronized(hubGot) { hubGot.any { it.type == Protocol.HELLO } } }
+        assertTrue(synchronized(hubGot) { hubGot.first { it.type == Protocol.HELLO } }.key.contentEquals(key))
+        // A reading by radio, sealed; then the phone refuses an unsealed one claiming to be the hub.
+        hub.send("phone-1", Protocol.SHELF, mapOf("i" to "l-1", "T" to "Notice", "x" to "No school on Friday.", "v" to "1"))
+        waitFor { phone.shelfVersions().containsKey("l-1") }
+        assertTrue(phone.seal.strict)
+        val plain = Messenger(link.node("hub"), db(dir, "fake.db"), {}, retryS = 0.5)
+        plain.start()
+        plain.send("phone-1", Protocol.SHELF, mapOf("i" to "l-fake", "T" to "Fake", "x" to "Fake", "v" to "1"))
+        Thread.sleep(1500)
+        assertFalse(phone.shelfVersions().containsKey("l-fake"))
+        fun req(path: String) = Request("GET", path, emptyMap(), mapOf("cookie" to "student=Ana"), ByteArray(0), "192.168.43.10")
+        assertTrue(String(phone.app.dispatch(req("/library")).body).contains("/library/teacher/l-1"))
+        val page = String(phone.app.dispatch(req("/library/teacher/l-1")).body)
+        assertTrue(page.contains("<p>No school on Friday.</p>"))
+        plain.stop(); hub.stop(); phone.stop()
+    }
+
+    @Test fun pictureNamesInTheStudentsLanguage() {
+        val swa = Strings(mapOf("code" to "swa", "pictures" to mapOf("goat" to "Mbuzi", "hen" to "Kuku", "cat" to " ", "dog" to "x".repeat(41))))
+        assertEquals("Mbuzi", swa.pic("goat"))
+        assertEquals("", swa.pic("cat"))
+        assertEquals("", swa.pic("dog"))
+        assertEquals("Goat", Html.pictureName("goat"))
+        assertEquals("Mbuzi", Html.pictureName("goat", words = swa))
+        assertTrue(Html.picturesHtml("goat*2, hen", words = swa).contains("aria-label='Mbuzi, Kuku'"))
     }
 
     @Test fun messengerDeliversOverLossyLink() {

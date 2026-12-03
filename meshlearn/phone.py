@@ -37,6 +37,7 @@ from . import protocol
 from .db import Database
 from .language import Strings
 from .messenger import Messenger
+from .phoneseal import PhoneSeal
 from .phonesignin import PhoneSignIn
 from .zipapps import PhoneApps
 from .web import (ASSIGNMENT_JS, CLEAR_DRAFT_JS, COUNTDOWN_JS, LISTEN_JS, MATH_JS, PICTURES, READING_JS, RESUME_JS, SCRATCH_JS, STUDENT_CSS, App, Request, Response,
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS newcomers (name TEXT PRIMARY KEY, pic TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS reading (
     student TEXT PRIMARY KEY, file TEXT NOT NULL, title TEXT NOT NULL, collection TEXT NOT NULL, at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS shelf (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, version TEXT NOT NULL, added REAL NOT NULL);
 """
 MAX_OPEN_S = 6 * 3600  # an assignment opened longer ago than this: timing unknown
 
@@ -111,7 +113,7 @@ def _size(num: float) -> str:
     return f"{num:.1f} GB"
 
 
-class Phone(PhoneSignIn, PhoneApps):
+class Phone(PhoneSignIn, PhoneApps, PhoneSeal):
     def __init__(self, data_dir: str, hub_id: str, name: str, messenger_factory, kiwix_url: str = "",
                  batch_s: float = 120.0, admin_pin: str = ""):
         os.makedirs(data_dir, exist_ok=True)
@@ -135,6 +137,7 @@ class Phone(PhoneSignIn, PhoneApps):
         self._load_pictures()
         self._load_language()
         self.messenger: Messenger = messenger_factory(self.on_message)
+        self._seal_setup()
         self.load_pack_folder()
         self.app = App("phone")
         self._routes()
@@ -171,8 +174,34 @@ class Phone(PhoneSignIn, PhoneApps):
         self.messenger.drop_pending(self.hub_id, protocol.HELLO)
         self.messenger.send(self.hub_id, protocol.HELLO, {
             "n": self.name, "f": usage.free // (1024 * 1024), "l": len(self.library_items()),
-            "sw": __version__, "inv": self.inventory(),
+            "sw": __version__, "inv": self.inventory(), "L": self.shelf_versions(),
         })
+
+    # -- the teacher's readings (hubshelf.py) ---------------------------------------
+
+    def shelf_versions(self) -> Dict[str, str]:
+        return {r["id"]: r["version"] for r in self.db.all("SELECT id, version FROM shelf")}
+
+    def import_reading(self, item) -> bool:
+        if not isinstance(item, dict) or not re.match(r"^[A-Za-z0-9_-]{1,20}$", str(item.get("i", ""))):
+            return False
+        if item.get("del"):
+            return self.db.execute("DELETE FROM shelf WHERE id = ?", (item["i"],)) > 0
+        title, text, version = str(item.get("T") or "")[:80], str(item.get("x") or "")[:3000], str(item.get("v") or "")[:16]
+        if not title or not text:
+            return False
+        self.db.execute("INSERT OR REPLACE INTO shelf (id, title, text, version, added) VALUES (?, ?, ?, ?, ?)",
+                        (item["i"], title, text, version, time.time()))
+        return True
+
+    def import_shelf(self, items) -> None:
+        """A course pack's readings are all of them: any others were deleted on the hub."""
+        if not isinstance(items, list):
+            return
+        keep = {str(i.get("i")) for i in items if isinstance(i, dict) and self.import_reading(i)}
+        for r in self.db.all("SELECT id FROM shelf"):
+            if r["id"] not in keep:
+                self.db.execute("DELETE FROM shelf WHERE id = ?", (r["id"],))
 
     # -- the school's own pictures ------------------------------------------------
 
@@ -333,6 +362,20 @@ class Phone(PhoneSignIn, PhoneApps):
                     self.import_language(json.load(fh))
             except (OSError, ValueError):
                 log.warning("skipping unreadable language.json in the course pack")
+        seal_file = os.path.join(self.pack_dir, "seal.json")
+        if os.path.exists(seal_file):
+            try:
+                with open(seal_file, encoding="utf-8") as fh:
+                    self.import_seal(json.load(fh).get("seal"))
+            except (OSError, ValueError, AttributeError):
+                log.warning("skipping unreadable seal.json in the course pack")
+        shelf_file = os.path.join(self.pack_dir, "shelf.json")
+        if os.path.exists(shelf_file):
+            try:
+                with open(shelf_file, encoding="utf-8") as fh:
+                    self.import_shelf(json.load(fh).get("shelf"))
+            except (OSError, ValueError, AttributeError):
+                log.warning("skipping unreadable shelf.json in the course pack")
         pictures_file = os.path.join(self.pack_dir, "pictures.json")
         if os.path.exists(pictures_file):
             try:
@@ -341,7 +384,7 @@ class Phone(PhoneSignIn, PhoneApps):
             except (OSError, ValueError, AttributeError):
                 log.warning("skipping unreadable pictures.json in the course pack")
         for fname in sorted(os.listdir(self.pack_dir)):
-            if not fname.endswith(".json") or fname in ("courses.json", "language.json", "pictures.json"):
+            if not fname.endswith(".json") or fname in ("courses.json", "language.json", "pictures.json", "shelf.json", "seal.json"):
                 continue
             try:
                 with open(os.path.join(self.pack_dir, fname), encoding="utf-8") as fh:
@@ -360,6 +403,10 @@ class Phone(PhoneSignIn, PhoneApps):
         self.import_courses(data.get("courses", []))
         self.import_language(data.get("language"))
         self.import_pictures(data.get("pictures"))
+        if "shelf" in data:
+            self.import_shelf(data["shelf"])
+        if "seal" in data:
+            self.import_seal(data["seal"])
         if "voices" in data:
             self.sync_voices(hub_url, data["voices"])
         return sum(1 for packed in data.get("assignments", []) if self.import_assignment(packed))
@@ -379,6 +426,8 @@ class Phone(PhoneSignIn, PhoneApps):
         if message.type == protocol.ASSIGN:
             if isinstance(p.get("a"), dict):
                 self.import_assignment(p["a"], open_=bool(p.get("o")), due=p.get("d"))
+        elif message.type == protocol.SHELF:
+            self.import_reading(p)
         elif message.type == protocol.OPEN:
             aid, version = str(p.get("a", "")), str(p.get("v", ""))
             row = self.db.one("SELECT version FROM assignments WHERE id = ?", (aid,))
@@ -590,6 +639,7 @@ class Phone(PhoneSignIn, PhoneApps):
         app.add_route("GET", "/results", self.results)
         app.add_route("GET", "/library", self.library)
         app.add_route("GET", "/library/files/<path:path>", self.library_file)
+        app.add_route("GET", "/library/teacher/<sid>", self.teacher_reading)
         app.add_route("GET", "/voice/<key>", lambda req: voices.response(self.voices, req.params["key"]))
         app.add_route("GET", "/status", self.status)
         app.add_route("POST", "/status/sync", self.status_sync)
@@ -950,7 +1000,7 @@ class Phone(PhoneSignIn, PhoneApps):
             described = f" aria-describedby='{qid}-err' aria-invalid='true'" if err else ""
             points = w("form.points.one") if q["points"] == 1 else w("form.points.other", n=f"{q['points']:g}")
             legend = (f"<legend><span class='qnum'>{esc(w('form.qnum', i=i, n=n, points=points))}"
-                      f"</span>{esc(q['prompt'])}</legend>") + pictures_html(q.get("pic", ""), self.own, w.code)
+                      f"</span>{esc(q['prompt'])}</legend>") + pictures_html(q.get("pic", ""), self.own, w.code, w)
             cls = "q bad" if err else "q"
             info = self._question_info(a, q, i, w)
             flag = (f"<label class='flag unsure'><input type='checkbox' name='unsure-{qid}' value='1'"
@@ -1302,6 +1352,10 @@ class Phone(PhoneSignIn, PhoneApps):
                                     for name, entries in parts.items())
         else:
             body += self._keep_reading(self.student(req), w)
+            readings = self.db.all("SELECT id, title FROM shelf ORDER BY added DESC")
+            if readings:
+                body += f"<h2>{esc(w('library.from_teacher'))}</h2>" + "".join(
+                    self._library_card("/library/teacher/" + quote(r["id"]), r["title"], w("library.from_teacher"), "html") for r in readings)
             shelves: Dict[str, int] = {}
             for item in items:
                 if item.get("shelf"):
@@ -1311,10 +1365,27 @@ class Phone(PhoneSignIn, PhoneApps):
                     self._library_card("/library?shelf=" + quote(name), name, w("library.lessons", n=shelves[name]))
                     for name in sorted(shelves))
             body += self._library_groups(w, [i for i in items if not i.get("shelf")], by_name=True)
-        if not items:
+        if not items and not (not query and not shelf and self.db.one("SELECT 1 AS x FROM shelf LIMIT 1")):
             body += f"<p class='muted'>{esc(w('library.nothing'))}</p>"
         body += f"<p class='meta'><a href='/about'>{esc(w('about.title'))}</a></p>"
         return Response(self._page(req, w("library.title"), body))
+
+    def teacher_reading(self, req: Request) -> Response:
+        """One of the teacher's readings: paragraphs, and headings where a line starts with #."""
+        w = self.words(req)
+        row = self.db.one("SELECT * FROM shelf WHERE id = ?", (req.params["sid"],))
+        if not row:
+            return redirect("/library")
+        html_parts = []
+        for block in re.split(r"\n\s*\n", row["text"]):
+            block = block.strip()
+            if block.startswith("#"):
+                html_parts.append(f"<h2>{esc(block.lstrip('#').strip())}</h2>")
+            elif block:
+                html_parts.append("<p>" + "<br>".join(esc(line) for line in block.split("\n")) + "</p>")
+        body = (f"<p class='meta'><a href='/library'>{esc(w('library.back'))}</a> · {esc(w('library.from_teacher'))}</p>"
+                f"<article class='card teacher-reading' lang='{esc(w.tag)}'>{''.join(html_parts)}</article>")
+        return Response(self._page(req, row["title"], body))
 
     def _keep_reading(self, student: str, w: Strings) -> str:
         """The last thing this student opened in the library."""

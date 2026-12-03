@@ -136,8 +136,21 @@ def fill(text: str, values: dict) -> str:
     return _PLACEHOLDER.sub(lambda m: str(values[m.group(1)]) if m.group(1) in values else m.group(0), text)
 
 
+MAX_PIC_NAME = 40
+
+
+def picture_names(*sources) -> Dict[str, str]:
+    """Picture names by picture, later sources winning. Only short, plain names are kept."""
+    out: Dict[str, str] = {}
+    for names in sources:
+        for key, text in (names if isinstance(names, dict) else {}).items():
+            if isinstance(key, str) and isinstance(text, str) and text.strip() and len(text.strip()) <= MAX_PIC_NAME:
+                out[key] = text.strip()
+    return out
+
+
 def build_pack(code: str, overrides: Optional[Dict[str, str]] = None, name: str = "", direction: str = "",
-               country: str = "") -> dict:
+               country: str = "", pictures: Optional[Dict[str, str]] = None) -> dict:
     """The words for one language as phones receive them: the file that comes with MeshLearn
     (if any), the country's own words, then the teacher's on top. Only usable words are kept."""
     base = bundled().get(code, {})
@@ -160,6 +173,7 @@ def build_pack(code: str, overrides: Optional[Dict[str, str]] = None, name: str 
         "reviewed": bool(base.get("reviewed")) and not overrides,
         "strings": strings,
         "lists": lists,
+        "pictures": picture_names(base.get("pictures"), local.get("pictures"), pictures),
     }
 
 
@@ -186,6 +200,7 @@ class Strings:
         for key, text in (pack.get("strings") or {}).items():
             if key in self._strings and isinstance(text, str) and text.strip() and not check(key, text):
                 self._strings[key] = text
+        self._pics = picture_names(pack.get("pictures"))
         self._lists = dict(base["lists"])
         for key, want in (("days", 7), ("months", 12)):
             value = (pack.get("lists") or {}).get(key)
@@ -194,6 +209,10 @@ class Strings:
 
     def __call__(self, key: str, **values) -> str:
         return fill(self._strings.get(key, key), values)
+
+    def pic(self, key: str) -> str:
+        """A picture's name in this language ('' when it has none: then the English one is used)."""
+        return self._pics.get(key, "")
 
     def n(self, key: str, count: int, **values) -> str:
         """The .one or .other form, with {n} filled in."""

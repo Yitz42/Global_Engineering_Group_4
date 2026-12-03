@@ -137,7 +137,7 @@ class PhoneSignIn:
                                        head + f"<div class='yesno'>{back}<form method='post' action='/who'>{hidden}<button class='big yes'>{icon('check')} "
                                        f"{esc(w('signin.yes'))}</button></form></div>"))
         if self.signin.get(person["a"]) == "secret":
-            buttons = "".join(f"<button name='secret' value='{esc(k)}' aria-label='{esc(PICTURES[k]['n'])}'>{picture(k)}</button>"
+            buttons = "".join(f"<button name='secret' value='{esc(k)}' aria-label='{esc(w.pic(k) or PICTURES[k]['n'])}'>{picture(k)}</button>"
                               for k in self._secret_choices(person))
             return Response(self._page(req, name, head + f"<p class='lead'>{esc(w('signin.secret'))}</p>{note}"
                                        f"<form method='post' action='/who' class='secrets'>{hidden}{buttons}</form>" + back))

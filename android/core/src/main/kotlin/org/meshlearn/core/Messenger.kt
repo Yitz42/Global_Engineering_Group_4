@@ -14,6 +14,9 @@ typealias MessageHandler = (Message) -> Unit
  * Outgoing messages are saved first, so nothing is lost if the phone reboots. The first try
  * sends every frame; a receiver missing pieces replies NACK and only those are resent; if
  * nothing comes back, one probe frame asks the receiver to NACK or ACK.
+ *
+ * With a sealer, messages are sealed with the school key; the key chosen for a message is kept
+ * with it so every resend is the same bytes, and an unsealed message from a radio that seals is refused.
  */
 class Messenger(
     val transport: Transport,
@@ -28,7 +31,8 @@ class Messenger(
     @Volatile var framesSent = 0L
         private set
     @Volatile private var heardAt = 0.0
-    private val assembler = Assembler()
+    @Volatile var sealer: Sealer? = null
+    private val assembler = Assembler(keys = { kid -> sealer?.openKeys(kid) ?: emptyList() })
     @Volatile private var running = false
     private var thread: Thread? = null
     private val wakeLock = ReentrantLock()
@@ -37,6 +41,7 @@ class Messenger(
 
     init {
         db.executeScript(SCHEMA)
+        runCatching { db.execute("ALTER TABLE outbox ADD COLUMN seal TEXT") }   // outboxes from before sealing
     }
 
     // -- public API ---------------------------------------------------------
@@ -56,9 +61,10 @@ class Messenger(
 
     /** Queue a message for reliable delivery and return its id. */
     fun send(dest: String, type: String, payload: Map<String, Any?>): Long {
-        val (msgId, _) = Protocol.encode(type, payload)   // fail fast if it is too big
-        db.execute("INSERT INTO outbox (msg_id, dest, type, payload, created) VALUES (?, ?, ?, ?, ?)",
-            msgId, dest, type, Json.dumps(payload), now())
+        val chosen = sealer?.sendKey(dest)
+        val (msgId, _) = Protocol.encode(type, payload, key = chosen?.second)   // fail fast if it is too big
+        db.execute("INSERT INTO outbox (msg_id, dest, type, payload, created, seal) VALUES (?, ?, ?, ?, ?, ?)",
+            msgId, dest, type, Json.dumps(payload), now(), chosen?.first)
         wake()
         return msgId
     }
@@ -118,7 +124,7 @@ class Messenger(
 
     private fun sendDue() {
         val due = db.all(
-            "SELECT msg_id, dest, type, payload, attempts, resend FROM outbox " +
+            "SELECT msg_id, dest, type, payload, attempts, resend, seal FROM outbox " +
                 "WHERE status = 'pending' AND next_try <= ? ORDER BY created LIMIT 5", now())
         for (row in due) {
             if (!running) return
@@ -127,7 +133,13 @@ class Messenger(
             val payload = Json.parse(row.str("payload")!!).asMap() ?: emptyMap()
             var attempts = row.long("attempts")!!.toInt()
             val resend = row.str("resend")
-            val frames = Protocol.encode(row.str("type")!!, payload, msgId).second
+            val sealName = row.str("seal")
+            val key = sealName?.let { sealer?.keyNamed(it) }
+            if (sealName != null && key == null) {   // that key is gone: nobody could open this any more
+                db.execute("UPDATE outbox SET status = 'failed' WHERE msg_id = ?", msgId)
+                continue
+            }
+            val frames = Protocol.encode(row.str("type")!!, payload, msgId, key).second
             val burst: List<ByteArray> = when {
                 attempts == 0 -> frames                                    // first try: everything
                 resend != null -> {
@@ -156,7 +168,7 @@ class Messenger(
     /** ACK/NACK: fire and forget (a lost one is covered by the sender's probe). */
     private fun sendControl(type: String, payload: Map<String, Any?>, dest: String) {
         try {
-            for (f in Protocol.encode(type, payload).second) transmit(f, dest)
+            for (f in Protocol.encode(type, payload, key = sealer?.sendKey(dest)?.second).second) transmit(f, dest)
         } catch (e: Exception) {
             log.log(Level.INFO, "$type to $dest failed: ${e.message}")
         }
@@ -188,6 +200,10 @@ class Messenger(
             return
         }
         val message = result.message ?: return
+        if (sealer?.heard(src, message.key) == false) {
+            log.info("refusing an unsealed ${message.type} message from $src, which seals its messages")
+            return
+        }
         heardAt = now()
         when (message.type) {
             Protocol.ACK -> {
@@ -230,7 +246,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     next_try REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     resend TEXT,
-    created REAL NOT NULL
+    created REAL NOT NULL,
+    seal TEXT
 );
 CREATE TABLE IF NOT EXISTS seen (
     src TEXT NOT NULL,

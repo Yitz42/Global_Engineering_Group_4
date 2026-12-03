@@ -151,6 +151,28 @@ def main() -> int:
         assert row["lang"] is None and json.loads(row["signals"]) == {"n": 1}, dict(row)   # Kiswahili is the school's language
         assert "Mixed up the animals" in web.open(f"http://127.0.0.1:{HUB_HTTP}/assignments/a-well", timeout=10).read().decode()
         print("  ok: translated question, drawing and the teacher's voice on the Kotlin phone")
+
+        # The teacher's reading reaches the phone's library by radio.
+        hub.save_reading("Habari za shule", "# Ijumaa\n\nHakuna shule siku ya Ijumaa.")
+        wait_for("the teacher's reading reached the phone's library by radio", lambda: "Habari za shule" in get("/library"))
+        sid = hub.readings()[0]["id"]
+        assert "<h2>Ijumaa</h2>" in get(f"/library/teacher/{sid}")
+
+        # Sealing: the phone takes the school key with its next Wi-Fi copy, never by radio. The hub opens a lesson the
+        # phone does not have yet, so the phone asks for it (sealed) and the hub sends it (sealed, now it knows).
+        web.open(f"http://127.0.0.1:{HUB_HTTP}/phones/seal", data=b"", timeout=10).read()
+        post("/status/sync", {"hub_url": f"127.0.0.1:{HUB_HTTP}"})
+        hub.create_assignment({"id": "a-seal", "title": "Sealed lesson", "questions": [{"type": "text", "prompt": "2 + 2?", "accept": ["4"]}]})
+        hub._set_holding("phone-1", "a-seal", version=hub.current_version("a-seal"))   # as if it had it: an OPEN, then a NEED
+        hub.set_open("a-seal", "phone-1", True)
+        wait_for("a sealed lesson reached the phone", lambda: "Sealed lesson" in get("/"))
+        row = hub.db.one("SELECT seal_key, seal_strict, seal_refused FROM phones WHERE node_id = 'phone-1'")
+        assert row["seal_key"] == hub.seal_bundle()["n"] and row["seal_strict"] == 1 and row["seal_refused"] == 0, dict(row)
+        post("/a/a-seal", {"q1": "4"})
+        wait_for("sealed work came back and was marked",
+                 lambda: (hub.db.one("SELECT grade FROM submissions WHERE assignment_id = 'a-seal'") or {"grade": None})["grade"])
+        assert json.loads(hub.db.one("SELECT grade FROM submissions WHERE assignment_id = 'a-seal'")["grade"])["score"] == 1.0
+        print("  ok: a reading by radio, and sealed messages both ways with the Kotlin phone")
         print("PASSED")
         return 0
     except BaseException:

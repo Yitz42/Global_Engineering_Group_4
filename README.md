@@ -34,8 +34,8 @@ flowchart LR
 
 | Piece | What it does | Runs on |
 | --- | --- | --- |
-| Teacher hub | Courses with numbered units, assignment builder and editor, open/hide per phone, course pack export, auto-grading, manual grading of written answers, comprehension by student and unit, learning-data export/import, CSV export, card library browser | Any laptop with Python 3.9+ |
-| Student phone | Stored assignments, student website organized by course and unit with the student's own levels, answer checking, timing, results, offline library, batched store-and-forward queue | Old Android phone with Termux, data on microSD |
+| Teacher hub | Courses with numbered units, assignment builder and editor, open/hide per phone, course pack export, auto-grading, manual grading of written answers, comprehension by student and unit, learning-data export/import, CSV export, card library browser, readings by radio, teacher sign-in, backups | Any laptop with Python 3.9+ |
+| Student phone | Stored assignments, student website organized by course and unit with the student's own levels, answer checking, timing, results, offline library, batched store-and-forward queue | Old Android phone with the MeshLearn app ([android/](android/README.md)), or Termux; data on microSD |
 | Mesh link | Compressed, chunked, acknowledged messages that resend only lost pieces and survive reboots | Meshtastic radios, or a built-in simulator |
 | Library fetcher | Picks the best open content that fits the card (Kiwix offline Wikipedia, Wikibooks, Wikiversity, PhET, Project Gutenberg) in English, Portuguese, or German, and downloads it with resume | Any computer with internet, before deployment |
 
@@ -88,22 +88,25 @@ The five students on the demo phone (Lena, Ana, Bruno, Kofi, Mateus) send their 
    python3 -m meshlearn hub --radio-serial --host 0.0.0.0      # or name the port: --radio-serial /dev/cu.usbmodem1101, COM3
    ```
    Add `--radio-channel 3` to use a channel slot other than the one named MeshLearn.
-4. **Student phone:** follow [docs/android-setup.md](docs/android-setup.md) to install Termux, put the data on the microSD card, pair the phone with its radio over Bluetooth, and start:
+
+   **Teachers on other devices.** Until a teacher is added, the teacher pages open only on the hub laptop itself; other devices on the Wi-Fi get only what phones need. On the **Teachers** page, add each teacher with a PIN. They can then sign in from a phone or another laptop. Five wrong PINs make that device wait a minute, then longer each time. **Ask for a PIN on the hub laptop too** is optional; if a teacher is locked out of the laptop, start the hub with `--no-laptop-pin`.
+4. **Student phone:** install the MeshLearn app ([android/README.md](android/README.md)). It talks to the radio over Bluetooth and keeps its data on the microSD card. The app's setup asks for the hub's radio id, or scans the QR code on **Phones and radio**. Termux still works for the student site with a Wi-Fi radio ([docs/android-setup.md](docs/android-setup.md)):
    ```bash
-   python -m meshlearn phone --data ~/storage/external-1/meshlearn --hub '!a1b2c3d4' --name "North village" --radio-ble Meshtastic_e023 --radio-channel 3
+   python -m meshlearn phone --data ~/storage/external-1/meshlearn --hub '!a1b2c3d4' --name "North village" --radio-host 192.168.43.20 --radio-channel 3
    ```
 5. **Load the assignments** while the phone is at school. Either way puts a copy of every assignment on the phone with no radio traffic:
    - **School Wi-Fi:** open `http://localhost:8080/status` in the phone's browser and enter the hub's address.
    - **Memory card:** download the course pack from the hub dashboard and unzip it into the phone's MeshLearn folder, or run:
      ```bash
-     python3 -m meshlearn pack --out /Volumes/SDCARD/Android/data/com.termux/files/meshlearn
+     python3 -m meshlearn pack --out /Volumes/SDCARD/Android/data/org.meshlearn.phone/files/meshlearn
      ```
    **Phones and radio**, **Lessons** shows what each phone has and lacks. It can send a few missing lessons by radio (up to 40 packets), or fill a phone's memory card in this laptop's card reader: lessons first, then the chosen books. It never pre-selects a drive that holds no MeshLearn folder.
 6. **Fill the library** before the phone leaves an area with internet. Open **Card library** on the hub, choose collections, and press **Copy to memory card** with the phone's card in the laptop's card reader (see below). Or, without the browser:
    ```bash
-   python3 -m meshlearn library --sd-gb 32 --lang pt --dest /Volumes/SDCARD/Android/data/com.termux/files/meshlearn/library --dry-run
+   python3 -m meshlearn library --sd-gb 32 --lang pt --dest /Volumes/SDCARD/Android/data/org.meshlearn.phone/files/meshlearn/library --dry-run
    ```
    Drop `--dry-run` to download. Run it again to resume an interrupted download. To download what was chosen on the hub page, use `--from-hub hub-data` in place of `--sd-gb`.
+7. **Back up the school.** The hub's **Backup** page saves everything in one file: classes, students, assignments, every answer and mark, pictures, recordings, the library choices, the teachers and the school key. The hub keeps one a day by itself (the last 7). A backup can be downloaded, or copied to a memory card or USB drive to keep away from the laptop. Bringing one back first saves what is there now, so it can be undone. Downloaded Kolibri lessons and books are not in a backup; they download again.
 
 ## How the work is organized
 
@@ -245,6 +248,8 @@ The full assignment travels by radio only when it is new or edited after the pho
 
 Moving a due date or hiding an assignment is always 1 packet.
 
+**The library between card visits.** Books and videos are far too big for the radio, so they go by memory card or Wi-Fi. What the radio can carry is the teacher's own **readings**: on the hub's **Library** page, **Write a reading** sends a story, a notice or notes for a lesson (up to about a page) to every phone's library, under "From your teacher". The page shows how many packets it takes, usually 1 to 12. Phones say which readings they hold when they check in, so a phone that was away gets what it missed, and a reading the teacher deletes is taken off every phone. Course packs carry them too.
+
 ### How it stays reliable
 
 - **Stored copies stay in step.** Every assignment carries a version stamp computed from its content. Phones report their versions when they check in. The hub sends a full copy only when a phone's copy is missing or out of date, including after an edit. If an open message reaches a phone without the right copy, the phone asks for it.
@@ -255,6 +260,7 @@ Moving a due date or hiding an assignment is always 1 packet.
 - **No duplicates.** The receiver remembers which messages it has handled. It re-acknowledges a repeat without acting on it twice.
 - **The answer key stays home.** In graded mode, the phone's copy has no answers, so nothing on the memory card gives them away, and grading happens on the hub. In practice mode the key is included, so students get instant right/wrong feedback. The day after a graded assignment's due date, the hub sends each student the right answers to the questions they missed (the teacher can send them sooner, or turn this off).
 - **Separate from chat.** MeshLearn uses Meshtastic's `PRIVATE_APP` port, so ordinary Meshtastic text messages on the same mesh are unaffected.
+- **Sealed with the school's own key.** Every radio on a channel shares the channel's key, and the default channel's key is public. So on **Phones and radio**, **Seal messages** makes a school key that phones get only with their lessons, by Wi-Fi or memory card, never by radio. A phone with the key seals everything it sends, and the hub seals to it once it hears a sealed message from it. Each side then refuses unsealed messages that claim to come from the other, so nobody can fake a phone's answers or a hub's lessons. The page counts refused messages, and can accept unsealed ones again from a phone that was reset. Sealing adds 9 bytes to a message and uses only the standard library (HMAC-SHA256 keystream and tag; `protocol.py` and `Seal.kt` give the same bytes). **Make a new key** replaces it, for example after a phone is lost; until each phone gets its lessons again, the old key still opens its messages. Anyone on the hub's Wi-Fi can fetch lessons, and so the key, so the Wi-Fi password should stay with the school.
 
 ## Accessibility and adaptation built in
 
@@ -262,7 +268,7 @@ Moving a due date or hiding an assignment is always 1 packet.
 - Large touch targets, visible labels on every field, error messages linked to their fields for screen readers, and light and dark themes that follow the device.
 - **Three looks, by age.** Ages 5–7 get big pictures, stars and few words; ages 8–11 get one thing to do next; ages 12 and up get due dates, course scores and what to review. The hub's students' ages decide which looks a phone offers, and when there is more than one, students pick their age on the welcome page.
 - **Signing in.** With a class list on the hub's **Students** page, ages 5–7 tap their picture (and a secret picture, if the teacher turns it on), ages 8–11 find their name, and ages 12 and up type it (and a PIN, if turned on). Students who are not on the list can start anyway; the hub asks the teacher who they are. The phone goes back to "Who are you?" after a while with no taps. Without a list, students type their name.
-- **Pictures in questions.** 289 drawings come with every phone, so a question sends only a picture's name (`apple*3, ball`). They can also stand for the answers.
+- **Pictures in questions.** 289 drawings come with every phone, so a question sends only a picture's name (`apple*3, ball`). They can also stand for the answers. Each has a name in every language MeshLearn comes with, read out by **Listen** and by screen readers; the teacher can change a name on the **Pictures** page, and phones get it with their lessons.
 - **The school's own pictures.** On the hub's **Pictures** page the teacher can draw one, recolour or draw on a library picture, or use a photo. A simple drawing is one radio packet and travels with the lesson that uses it. A photo (about 15 KB, with its location data left out) goes by Wi-Fi or memory card only; until it arrives, students see its name. Names can be given in each of the school's languages.
 - **Keep reading.** The library offers each student the last thing they opened.
 - **Listen.** A button reads the page or the question aloud in the student's language, on devices that have a voice for it (inside the Android app, the phone's own voice). It hides itself where there is none.
@@ -320,7 +326,12 @@ meshlearn/
   hubtranslate.py    an assignment in the school's languages
   hubvoice.py        recording the teacher's voice for an assignment
   voices.py          which words a recording belongs to, and its files
-  hubpictures.py     the Pictures page: browse, draw, photos, change one of ours
+  hubpictures.py     the Pictures page: browse, draw, photos, change one of ours, their names in each language
+  hubteachers.py     teacher sign-in: who may open the teacher pages from another device
+  hubbackup.py       backing up the whole school, and bringing it back
+  hubshelf.py        the teacher's readings, sent to every phone's library by radio
+  hubseal.py         sealed messages: the school key, and which phones seal
+  phoneseal.py       sealed messages on the phone
   ownpics.py         the school's own pictures, small enough for the radio
   hublessons.py      what each phone has, filling a memory card, the printed setup card
   hubbuilder.py      the assignment builder: question cards, notes, phone preview, radio size
@@ -333,7 +344,7 @@ meshlearn/
   site/vendor/       ready-made libraries and their licences (NOTICES.md): KaTeX, Signature Pad, OpenDyslexic, Papa Parse, QR codes
   starter_library/   three short original lessons included on every phone
   sample_assignment.json
-tests/test_meshlearn.py
+tests/test_meshlearn.py, tests/test_school.py
 docs/hardware.md, docs/android-setup.md
 ```
 
@@ -393,19 +404,19 @@ Tested:
 - Ready-made tools, on Windows (Python 3.12) and in the Android app on an emulator: a real copy of 7 PhET simulations, 8 Blockly Games and GeoGebra (Kolibri checksums matched), the scratchpad, the joining QR code and the phone setup link. On the computer, spreadsheet import, including a German Excel file. No QR code has been scanned with a real camera yet, and GeoGebra has not been tried on a slow phone.
 - The notes, class view and builder in a desktop browser on the made-up school (simulated radio), and the student side in the Android app on an emulator. No teacher or class has used them yet.
 - Recordings of a generated tone in place of a microphone, copied over Wi-Fi and played in order in a browser and in the Android app on an emulator. No one has recorded a real voice yet.
+- Teacher sign-in from another address on this laptop's network, backups to a folder standing in for a memory card, readings, and sealed messages both ways between the Python hub and the Android app's code over a simulated radio losing 20% of packets. Sealing has not been tried on real radios, and no real memory card or second device has been used yet.
+- Picture names in seven languages, written for MeshLearn and not yet checked by native speakers.
 
 Not yet tested:
 
-- **Bluetooth from the Android phone.** Bluetooth worked from a Mac. Python running in Termux probably can't reach Bluetooth at all, because the library MeshLearn uses (bleak) has no Termux support. The phone app may need to be packaged as a real Android app; see [docs/android-setup.md](docs/android-setup.md#4-turn-on-the-hotspot-and-pair-the-radio).
-- **Termux on Android.** The steps in the setup guide have not been run on a phone yet.
+- **A school day on real radios from the Android app.** The app has found and connected to a real radio over Bluetooth, but work has not yet gone from a real phone to the hub by radio ([android/README.md](android/README.md#not-yet-tested)).
+- **Termux on Android.** The steps in the setup guide have not been run on a phone yet. Python in Termux cannot reach Bluetooth (bleak has no Termux support), so Termux needs a Wi-Fi radio.
 - **Airtime and range at the pilot site.** Field testing will set the retry timing and the submission batch window, which defaults to 120 s. It will also show how many relays a site needs.
 
 Still to build:
 
-- Multimedia in assignments.
-- Teacher accounts.
-- Over-the-air library updates.
-- Encryption beyond Meshtastic's channel key.
+- Separate classes per teacher: every teacher who signs in sees every class.
+- Video and sound in questions (pictures, drawings, photos and the teacher's recorded voice are there).
 
 ## Team
 

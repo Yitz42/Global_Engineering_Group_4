@@ -103,6 +103,9 @@ table.trgrid{width:100%}table.trgrid td{min-width:220px}table.trgrid td:first-ch
 .classlang>div{flex-wrap:wrap}.classlang select{padding:7px}aside.col label{margin-top:10px}
 label.cardpick{display:flex;align-items:center;gap:12px;margin:0;padding:12px 0;border-bottom:1px solid var(--line);font-weight:400}label.cardpick>input{flex:none;width:20px;height:20px}
 .score{font-weight:700;white-space:nowrap}
+.libfilters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end;padding:14px 16px}.libfilters label{margin-top:0}.libfilters input,.libfilters select,.libfilters button{margin:0;width:100%}
+.libitems .libitem{flex-wrap:wrap}.libitem .grow{flex:1 1 320px;gap:4px}.libitem .acts{flex:0 1 auto;align-items:center}.libitem .acts .small{flex-basis:100%}
+.whoami{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin:12px 0 0;padding:0 4px}
 .tomark{font-size:14px;font-weight:600;color:var(--warnink);white-space:nowrap}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px}
 .panel h2:first-child,.panel h3:first-child{margin-top:0}
@@ -142,11 +145,11 @@ table.plain tr:last-child td{border-bottom:0}
 # The sidebar, in the designs' order. (key, label, link)
 NAV = [("today", "Today", "/"), ("marking", "Marking", "/marking"), ("assignments", "Assignments", "/assignments"),
        ("pictures", "Pictures", "/pictures"), ("students", "Students", "/students"), ("class", "Class progress", "/comprehension"), ("courses", "Courses", "/courses"),
-       ("phones", "Phones and radio", "/phones"), ("library", "Library", "/library"), ("language", "Language", "/language")]
+       ("phones", "Phones and radio", "/phones"), ("library", "Library", "/library"), ("language", "Language", "/language"), ("teachers", "Teachers", "/teachers"), ("backup", "Backup", "/backup")]
 _TITLE_TO_NAV = {"Today": "today", "Welcome": "today", "Marking": "marking", "Assignments": "assignments",
                  "New assignment": "assignments", "Edit assignment": "assignments", "Class progress": "class",
                  "Courses": "courses", "Pictures": "pictures", "Students": "students", "Phones and radio": "phones", "Card library": "library",
-                 "Copy to memory card": "library", "Copying to the card": "library", "School language": "language"}
+                 "Copy to memory card": "library", "Copying to the card": "library", "School language": "language", "Teachers": "teachers", "Backup": "backup"}
 
 QUIET_S = 24 * 3600   # a phone not heard for a day needs a look
 
@@ -236,6 +239,10 @@ class HubUI:
         ok, head, detail = self._radio_state()
         radio = (f"<a class='radiobox{'' if ok else ' off'}' href='/phones' style='text-decoration:none'>"
                  f"<strong><span class='dot'></span>{esc(head)}</strong><span>{esc(detail)}</span></a>")
+        me = self.signed_in()
+        if me:
+            radio += (f"<form method='post' action='/signout' class='whoami'><span class='small'>Signed in as <strong>{esc(me)}</strong></span>"
+                      "<button class='secondary tiny'>Sign out</button></form>")
         top = (f"<div class='top'><div><h1>{esc(title)}</h1>"
                + (f"<span class='sub'>{esc(sub)}</span>" if sub else "") + f"</div>{action}</div>")
         return (
@@ -661,7 +668,8 @@ class HubUI:
                 f"folder.</p><p class='small'>{self.language_summary()}. Phones get it with the lessons.</p>"  # already HTML
                 "<a class='button' href='/pack.zip'>Download course pack</a></section>")
         students = self.db.one("SELECT COUNT(DISTINCT student) AS n FROM submissions")["n"]
-        body = (self.phone_tabs("radio") + f"<div class='cols'><div class='col wide'>{cards}{radio}</div>"
-                f"<aside class='col' style='flex:1 1 280px'>{setup}{add}{pack}</aside></div>")
+        notice = f"<div class='notice' role='status'>{esc(req.query['msg'])}</div>" if req.query.get("msg") else ""
+        body = (self.phone_tabs("radio") + notice + f"<div class='cols'><div class='col wide'>{cards}{radio}</div>"
+                f"<aside class='col' style='flex:1 1 280px'>{setup}{add}{pack}{self.seal_panel()}</aside></div>")
         return Response(self._page("Phones and radio", body,
                                    sub=f"{_plural(len(phones), 'community phone')} · {_plural(students, 'student')}"))

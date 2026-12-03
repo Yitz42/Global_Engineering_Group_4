@@ -12,6 +12,7 @@ import time
 from typing import Dict, List
 from urllib.parse import quote, urlencode
 
+from . import language as lang
 from . import ownpics, protocol
 from . import catalog as cat
 from .hubbuilder import _js
@@ -28,6 +29,7 @@ class HubPictures:
         app.add_route("GET", "/pictures/draw", self.pictures_draw)
         app.add_route("GET", "/pictures/buttons", lambda req: Response(self._own_buttons()))
         app.add_route("POST", "/pictures/delete", self.pictures_delete)
+        app.add_route("POST", "/pictures/names", self.pictures_names)
         app.add_route("POST", "/api/pictures", self.api_picture)
 
     # -- data -----------------------------------------------------------------
@@ -85,13 +87,20 @@ class HubPictures:
 
     # -- pages ----------------------------------------------------------------
 
+    def _class_codes_but_english(self) -> List[str]:
+        return [c for c in dict.fromkeys([self.school_language()] + self.other_languages()) if c != "eng"]
+
     def pictures_page(self, req: Request) -> Response:
         own, uses = self.own_pictures(), self.picture_uses()
+        codes = self._class_codes_but_english()
+        packs = {c: self.language_pack(c).get("pictures", {}) for c in codes}
         items = [{"k": k, "n": p["n"], "g": MADE, "own": True, "svg": picture(k, own=own), "used": uses.get(k, []),
                   "size": "Photo · Wi-Fi or memory card only" if p.get("j") else f"About {self._frames(p)} radio packet{'' if self._frames(p) == 1 else 's'}, once",
                   "names": {cat.language_name(c): v for c, v in (p.get("l") or {}).items()}, "base": not p.get("j")} for k, p in own.items()]
         items += [{"k": k, "n": p["n"], "g": p["g"], "svg": picture(k), "used": uses.get(k, []), "base": True,
-                   "size": "On every phone already: only its name travels", "names": {}} for k, p in PICTURES.items()]
+                   "size": "On every phone already: only its name travels",
+                   "names": {cat.language_name(c): packs[c][k] for c in codes if packs[c].get(k)},
+                   "edit": [[c, cat.language_name(c), packs[c].get(k, "")] for c in codes]} for k, p in PICTURES.items()]
         groups = ([MADE] if own else []) + list(dict.fromkeys(p["g"] for p in PICTURES.values()))
         msg = f"<div class='notice' role='status'>{esc(req.query['msg'])}</div>" if req.query.get("msg") else ""
         state = {"items": items, "groups": groups, "pick": req.query.get("pick", ""), "change": bool(req.query.get("change"))}
@@ -127,6 +136,21 @@ class HubPictures:
         except (ValueError, TypeError, AttributeError) as exc:
             return json_response({"error": str(exc)}, status=400)
         return json_response({"key": key})
+
+    def pictures_names(self, req: Request) -> Response:
+        """The teacher's own name for one of the library's pictures, in each of the class's languages. Empty = MeshLearn's."""
+        key = req.form.get("key", "")
+        if key not in PICTURES:
+            return redirect("/pictures")
+        for code in self._class_codes_but_english():
+            text = " ".join(req.form.get("name-" + code, "").split())[:lang.MAX_PIC_NAME]
+            bundled = lang.picture_names((lang.bundled().get(code) or {}).get("pictures"),
+                                         lang.regional(code, self.setting("country")).get("pictures")).get(key, "")
+            if not text or text == bundled:
+                self.db.execute("DELETE FROM phrases WHERE lang = ? AND key = ?", (code, "pic." + key))
+            else:
+                self.db.execute("INSERT OR REPLACE INTO phrases (lang, key, text) VALUES (?, ?, ?)", (code, "pic." + key, text))
+        return redirect("/pictures?" + urlencode({"pick": key, "msg": f"Saved the names of “{PICTURES[key]['n']}”. Phones get them with their next lessons."}))
 
     def pictures_delete(self, req: Request) -> Response:
         key = req.form.get("key", "")
@@ -165,6 +189,13 @@ function detail() {
   d.append(big, el('h2', sel.n), row('Group', sel.g));
   Object.entries(sel.names).forEach(([l, n]) => d.append(row(l, n)));
   d.append(row('Size', sel.size), row('Used in', sel.used.length ? sel.used.slice(0, 3).join(', ') + (sel.used.length > 3 ? ` and ${sel.used.length - 3} more` : '') : 'Not used yet'));
+  if (sel.edit && sel.edit.length) {
+    const f = el('form'); f.method = 'post'; f.action = '/pictures/names';
+    const k = el('input'); k.type = 'hidden'; k.name = 'key'; k.value = sel.k; f.append(k);
+    const s = el('details'); s.append(el('summary', 'Change its name'));
+    sel.edit.forEach(([code, label, value]) => { const l = el('label', label); const i = el('input'); i.type = 'text'; i.name = 'name-' + code; i.id = l.htmlFor = 'pn-' + code; i.value = value; i.maxLength = 40; s.append(l, i); });
+    const b = el('button', 'Save names', 'secondary wide'); s.append(b, el('p', 'Students see these, and the Listen button reads them.', 'small')); f.append(s); d.append(f);
+  }
   const hear = el('button', 'Hear it', 'secondary wide'); hear.type = 'button'; hear.onclick = () => { try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(sel.n)); } catch (e) {} };
   const use = el('a', 'Use in a question', 'button wide'); use.href = '/assignments/new?pic=' + encodeURIComponent(sel.k);
   d.append(hear);

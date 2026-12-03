@@ -16,6 +16,7 @@ class Strings(pack: Map<String, Any?>? = null) {
     val dir: String
     private val strings: MutableMap<String, String> = LinkedHashMap(SOURCE_STRINGS)
     private val lists: MutableMap<String, List<String>> = LinkedHashMap(SOURCE_LISTS)
+    private val pics: Map<String, String>
 
     init {
         val p = pack ?: SOURCE
@@ -26,6 +27,10 @@ class Strings(pack: Map<String, Any?>? = null) {
         p["strings"].asMap()?.forEach { (key, text) ->
             if (key in strings && text is String && text.isNotBlank() && check(key, text).isEmpty()) strings[key] = text
         }
+        // Picture names, as language.py's picture_names() keeps them.
+        pics = (p["pictures"].asMap() ?: emptyMap()).mapNotNull { (k, v) ->
+            (v as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 }?.let { k to it }
+        }.toMap()
         val given = p["lists"].asMap()
         for ((key, want) in listOf("days" to 7, "months" to 12)) {
             val value = given?.get(key).asList() ?: continue
@@ -34,6 +39,9 @@ class Strings(pack: Map<String, Any?>? = null) {
     }
 
     operator fun invoke(key: String, vararg values: Pair<String, Any?>): String = fill(strings[key] ?: key, values.toMap())
+
+    /** A picture's name in this language ("" when it has none: then the English one is used). */
+    fun pic(key: String): String = pics[key] ?: ""
 
     /** The .one or .other form, with {n} filled in. */
     fun n(key: String, count: Int, vararg values: Pair<String, Any?>): String =
