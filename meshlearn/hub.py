@@ -818,25 +818,33 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
             f"<label class='cardpick'><input type='checkbox' name='ages' value='{key}'"
             f"{' checked' if key in ages else ''}><span>{esc(text)}</span></label>" for key, text, _, _ in library.AGE_GROUPS)
         settings_open = " open" if not rows else ""
+        card_gb = self.setting("card_gb")
+        sizes = ["4", "8", "16", "32", "64", "128", "256", "512"]
+        if card_gb not in sizes:
+            sizes = sorted(sizes + [card_gb], key=lambda s: float(s) if s.replace(".", "", 1).isdigit() else 0)
+        size_options = "".join(f"<option value='{esc(s)}'{' selected' if s == card_gb else ''}>{esc(s)} GB</option>" for s in sizes)
         plan = (
             "<section class='panel'><h2>This card</h2>"
+            "<form method='post' action='/library/settings' class='inline' style='margin:0 0 10px'>"
+            "<label for='card_gb' style='margin:0'>Card size (on its label)</label>"
+            f"<select id='card_gb' name='card_gb' onchange='this.form.submit()'>{size_options}</select>"
+            "<noscript><button class='secondary tiny'>Save</button></noscript></form>"
             f"<div class='row' style='display:flex;justify-content:space-between;gap:8px'><span><strong>{self._gb(used)}</strong> chosen</span>"
             f"<span class='small'>{self._gb(budget)} available</span></div>{bar}"
             + (f"<div class='notice warn' style='margin:10px 0 0'>{self._gb(used - budget)} too much: remove something or use a bigger card.</div>" if over else "")
-            + (f"<div class='list' style='margin-top:12px'>{rows}</div>" if rows else
-               "<p class='small'>Nothing chosen yet. Add collections from the list, or let MeshLearn suggest a starter set.</p>")
-            + (f"<form method='post' action='/library/suggest'><button class='secondary wide'>"
-               f"{'Replace with' if rows else 'Suggest'} a starter set for {esc(self._ages_text(ages))}</button></form>" if short else
-               "<p class='small'>Starter sets exist for English, Portuguese and German; pick collections by hand for other languages.</p>")
-            + f"<details{settings_open} style='margin-top:14px'><summary><strong>Card size, language and ages</strong></summary>"
+            + f"<details{settings_open} style='margin-top:10px'><summary><strong>Space for lessons, language and ages</strong></summary>"
             "<form method='post' action='/library/settings'>"
-            f"<label for='card_gb'>Card size (GB on the label)</label><input type='number' id='card_gb' name='card_gb' min='1' step='1' value='{esc(self.setting('card_gb'))}'>"
             f"<label for='reserve_gb'>Keep free for assignments (GB)</label><input type='number' id='reserve_gb' name='reserve_gb' min='0' step='0.5' value='{esc(self.setting('reserve_gb'))}'>"
             f"<label for='lang_set'>School language (<a href='/language'>more</a>)</label>"
             f"<select id='lang_set' name='lang'>{lang_options}</select>"
             f"<fieldset style='margin:10px 0 0;border:0;padding:0'><legend><strong>Students' ages</strong></legend>{age_boxes}</fieldset>"
             "<input type='hidden' name='ages_form' value='1'><button class='secondary'>Save</button></form></details>"
-            "</section>"
+            + (f"<div class='list' style='margin-top:12px'>{rows}</div>" if rows else
+               "<p class='small'>Nothing chosen yet. Add collections from the list, or let MeshLearn suggest a starter set.</p>")
+            + (f"<form method='post' action='/library/suggest'><button class='secondary wide'>"
+               f"{'Replace with' if rows else 'Suggest'} a starter set for {esc(self._ages_text(ages))}</button></form>" if short else
+               "<p class='small'>Starter sets exist for English, Portuguese and German; pick collections by hand for other languages.</p>")
+            + "</section>"
         )
 
         # -- catalog browser
