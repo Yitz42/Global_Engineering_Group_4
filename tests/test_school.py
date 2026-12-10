@@ -5,6 +5,7 @@ Run with: python -m unittest discover -s tests
 
 import io
 import json
+import types
 import os
 import shutil
 import tempfile
@@ -13,7 +14,7 @@ import urllib.parse
 import zipfile
 from unittest import mock
 
-from meshlearn import hubbackup, language, voices, web
+from meshlearn import hubbackup, hubrange, language, voices, web
 from meshlearn import protocol
 from meshlearn.hub import Hub
 from meshlearn.messenger import Messenger
@@ -483,6 +484,60 @@ class SealTests(unittest.TestCase):
         path, _, query = path.partition("?")
         return hub.app.dispatch(Request(method, path, dict(urllib.parse.parse_qsl(query)), {},
                                         urllib.parse.urlencode(form or {}).encode(), "127.0.0.1"))
+
+
+class RangeTestTests(unittest.TestCase):
+    """The hub's half of the phone's range test (hubrange.py; the phone's half is RangeTest.kt)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.hub = make_hub(self.tmp)
+        self.hub.add_phone("p1", "North village")
+
+    def test_the_hub_answers_with_the_data_asked_for(self):
+        self.assertEqual(hubrange.data_hash("MeshLearn range test"), "b4f51ed61616")   # the same as RangeTest.kt
+        for packets in (1, 2, 5, 10, 20, 99):
+            data = hubrange.reply_data(packets)
+            frames = protocol.frame_count(protocol.PONG, {"i": 1, "d": data, "h": "0" * 12, "t": 1.0}, sealed=True)
+            self.assertEqual(frames, min(packets, hubrange.MAX_REPLY_PACKETS), packets)
+        self.hub.messenger.transport = types.SimpleNamespace(last_signal=lambda src: {"rssi": -101, "snr": -3.5, "hops": 1})
+        self.hub.on_message(protocol.Message(7, protocol.PING, {"i": 4, "r": 5, "la": -1.3, "lo": 36.83, "ac": 6.0, "dm": 1258.0}, src="p1"))
+        dest, kind, reply = self.hub.messenger.sent[-1]
+        self.assertEqual((dest, kind, reply["i"]), ("p1", protocol.PONG, 4))
+        self.assertEqual(reply["h"], hubrange.data_hash(reply["d"]))
+        self.assertEqual((reply["rs"], reply["sn"]), (-101, -3.5))
+        row = self.hub.db.one("SELECT * FROM range_pings")
+        self.assertEqual((row["dist"], row["packets"], row["rssi"], row["hops"]), (1258.0, 5, -101, 1))
+
+    def test_bad_numbers_from_a_phone_are_left_out(self):
+        self.hub.on_message(protocol.Message(8, protocol.PING, {"i": "x", "r": 1000, "la": 200, "lo": "east", "dm": -5}, src="p1"))
+        row = self.hub.db.one("SELECT * FROM range_pings")
+        self.assertEqual((row["seq"], row["lat"], row["lon"], row["dist"], row["packets"]), (0, None, None, None, 20))
+
+    def test_the_range_test_page(self):
+        def call(path, method="GET"):
+            return self.hub.app.dispatch(Request(method, path, {}, {}, b"", "127.0.0.1"))
+        self.assertIn("No pings yet", call("/phones/range").body.decode())
+        self.hub.on_message(protocol.Message(9, protocol.PING, {"i": 1, "r": 1, "la": -1.3, "lo": 36.83, "ac": 5.0, "dm": 2450.0}, src="p1"))
+        html = call("/phones/range").body.decode()
+        self.assertIn("2.45 km", html)
+        self.assertIn("North village", html)
+        self.assertIn("openstreetmap.org/?mlat=-1.300000", html)
+        self.assertIn("Range test", call("/phones").body.decode())
+        call("/phones/range/clear", "POST")
+        self.assertIsNone(self.hub.db.one("SELECT 1 FROM range_pings"))
+
+    def test_a_meshtastic_radio_reports_signal_strength(self):
+        from meshlearn.transport import MeshtasticTransport
+        radio = MeshtasticTransport.__new__(MeshtasticTransport)
+        radio._iface, radio._port_name, radio._signals = None, "PRIVATE_APP", {}
+        got = []
+        radio._on_frame = lambda frame, src: got.append((frame, src))
+        radio._receive({"decoded": {"portnum": "PRIVATE_APP", "payload": b"x"}, "fromId": "!a1b2c3d4", "rxRssi": -95, "rxSnr": 4.25,
+                        "hopStart": 3, "hopLimit": 2})
+        self.assertEqual(got, [(b"x", "!a1b2c3d4")])
+        self.assertEqual(radio.last_signal("!a1b2c3d4"), {"rssi": -95, "snr": 4.25, "hops": 1})
 
 
 if __name__ == "__main__":

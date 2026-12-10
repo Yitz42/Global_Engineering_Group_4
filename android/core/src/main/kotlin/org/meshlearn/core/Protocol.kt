@@ -33,6 +33,8 @@ object Protocol {
     const val SUBMIT = "s"
     const val RESULT = "r"
     const val SHELF = "l"   // hub -> phone: one of the teacher's readings, or that one is deleted
+    const val PING = "p"    // phone -> hub: range test (RangeTest.kt)
+    const val PONG = "q"    // hub -> phone: the answer, with the data asked for
     const val ACK = "k"
     const val NACK = "x"
 

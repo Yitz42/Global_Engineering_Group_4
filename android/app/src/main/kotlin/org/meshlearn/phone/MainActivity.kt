@@ -937,6 +937,7 @@ class MainActivity : Activity() {
         c.addView(listCard(
             listRow(R.drawable.ic_phone, "See what students see") { openSite("/", "Student site") },
             listRow(R.drawable.ic_book, "Add lessons and books", "From the memory card or the teacher's laptop") { go(Screen.LESSONS) },
+            listRow(R.drawable.ic_radio, "Range test", "How far the radio reaches, with GPS") { openRangeTest() },
             listRow(R.drawable.ic_send, "Send students' work now") {
                 if (PhoneService.instance == null) {
                     Toast.makeText(this, "Start MeshLearn first.", Toast.LENGTH_SHORT).show()
@@ -1429,6 +1430,14 @@ class MainActivity : Activity() {
         PhoneService.start(this)
     }
 
+    /** The range test needs the phone's location: ask once, then open it either way (it says what is missing). */
+    private fun openRangeTest() {
+        val missing = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) openSite("/range", "Range test")
+        else requestPermissions(missing.toTypedArray(), RANGE_PERMISSION)
+    }
+
     private fun openSite(path: String, title: String) {
         if (PhoneService.instance == null) {
             Toast.makeText(this, "Start MeshLearn first.", Toast.LENGTH_SHORT).show()
@@ -1479,6 +1488,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == RANGE_PERMISSION) {
+            openSite("/range", "Range test")
+            return
+        }
         if (startAfterPermission) {
             startAfterPermission = false
             PhoneService.start(this)   // without Bluetooth it still serves students and saves their work
@@ -1549,6 +1562,7 @@ class MainActivity : Activity() {
         /** Which screen to open on, from another part of the app. */
         const val EXTRA_SCREEN = "screen"
         const val SCREEN_SETTINGS = "settings"
+        private const val RANGE_PERMISSION = 3
         private const val STORE_CARD = 201
         private const val STORE_PHONE = 202
 

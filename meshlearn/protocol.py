@@ -60,6 +60,8 @@ NEED = "n"     # phone -> hub: "you opened something I don't have; please send i
 SUBMIT = "s"   # phone -> hub: a batch of student submissions
 RESULT = "r"   # hub -> phone: a batch of grades
 SHELF = "l"    # hub -> phone: one of the teacher's readings for the library, or that one is deleted
+PING = "p"     # phone -> hub: range test, with where the phone is (hubrange.py)
+PONG = "q"     # hub -> phone: the answer, with the data the phone asked for
 ACK = "k"      # message received in full
 NACK = "x"     # message incomplete: these pieces are missing
 

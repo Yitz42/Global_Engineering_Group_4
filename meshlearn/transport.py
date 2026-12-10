@@ -26,6 +26,10 @@ class Transport:
 
     node_id: str = ""
 
+    def last_signal(self, src: str) -> dict:
+        """The last packet from src as the radio heard it: rssi (dBm), snr (dB), hops. Empty where unknown."""
+        return {}
+
     def start(self, on_frame: FrameHandler) -> None:
         raise NotImplementedError
 
@@ -188,10 +192,14 @@ class MeshtasticTransport(Transport):
         else:
             self.channel_note = f"channel {channel}"
         self._on_frame: Optional[FrameHandler] = None
+        self._signals: Dict[str, dict] = {}
 
     def start(self, on_frame: FrameHandler) -> None:
         self._on_frame = on_frame
         self._pub.subscribe(self._receive, "meshtastic.receive")
+
+    def last_signal(self, src: str) -> dict:
+        return dict(self._signals.get(src) or {})
 
     def _receive(self, packet, interface=None):
         if interface is not None and interface is not self._iface:
@@ -201,8 +209,13 @@ class MeshtasticTransport(Transport):
             return
         payload = decoded.get("payload")
         if isinstance(payload, (bytes, bytearray)):
+            src = packet.get("fromId") or ""
+            signal = {"rssi": packet.get("rxRssi"), "snr": packet.get("rxSnr")}
+            if isinstance(packet.get("hopStart"), int) and isinstance(packet.get("hopLimit"), int):
+                signal["hops"] = packet["hopStart"] - packet["hopLimit"]
+            self._signals[src] = {k: v for k, v in signal.items() if isinstance(v, (int, float))}
             try:
-                self._on_frame(bytes(payload), packet.get("fromId") or "")
+                self._on_frame(bytes(payload), src)
             except Exception:
                 log.exception("frame handler failed")
 

@@ -15,6 +15,7 @@ import android.util.Log
 import org.meshlearn.core.FrameHandler
 import org.meshlearn.core.MeshtasticProto
 import org.meshlearn.core.Pacer
+import org.meshlearn.core.Signal
 import org.meshlearn.core.Transport
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -48,6 +49,8 @@ class BleTransport(
     private val rx = Executors.newSingleThreadExecutor { Thread(it, "ble-rx").apply { isDaemon = true } }
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "ble-timer").apply { isDaemon = true } }
     private var onFrame: FrameHandler = { _, _ -> }
+    private val signals = java.util.concurrent.ConcurrentHashMap<String, Signal>()
+    override fun lastSignal(src: String): Signal? = signals[src]
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var ready = false
     @Volatile private var closed = false
@@ -318,6 +321,7 @@ class BleTransport(
                 }
                 is MeshtasticProto.FromRadio.Packet -> if (msg.portnum == MeshtasticProto.PRIVATE_APP) {
                     val src = MeshtasticProto.nodeIdOf(msg.from)
+                    signals[src] = msg.signal
                     val payload = msg.payload
                     later(rx) { onFrame(payload, src) }
                 }

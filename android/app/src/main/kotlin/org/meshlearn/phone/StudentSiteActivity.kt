@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.view.Menu
 import android.view.MenuItem
+import android.view.WindowManager
 import android.window.OnBackInvokedDispatcher
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -45,7 +46,13 @@ class StudentSiteActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.webViewClient = WebViewClient()
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                // The range test runs while someone walks with the phone: keep the screen (and so the GPS) on.
+                if (url?.contains("/range") == true) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
         speech = TextToSpeech(applicationContext) { status -> speechReady = status == TextToSpeech.SUCCESS }
         web.addJavascriptInterface(Speaker(), "MeshSpeak")
         // A WebView ignores its own padding, so pad a frame around it instead.

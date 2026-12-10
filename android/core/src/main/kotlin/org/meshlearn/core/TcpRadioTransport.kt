@@ -79,12 +79,16 @@ class TcpRadioTransport(
                 is MeshtasticProto.FromRadio.MyInfo -> nodeId = MeshtasticProto.nodeIdOf(msg.nodeNum)
                 is MeshtasticProto.FromRadio.Packet -> if (msg.portnum == MeshtasticProto.PRIVATE_APP) {
                     val src = MeshtasticProto.nodeIdOf(msg.from)
+                    signals[src] = msg.signal
                     rx.execute { runCatching { onFrame(msg.payload, src) }.onFailure { log.log(Level.WARNING, "frame handler failed", it) } }
                 }
                 else -> {}
             }
         }
     }
+
+    private val signals = java.util.concurrent.ConcurrentHashMap<String, Signal>()
+    override fun lastSignal(src: String): Signal? = signals[src]
 
     @Synchronized
     private fun writeFrame(bytes: ByteArray) {

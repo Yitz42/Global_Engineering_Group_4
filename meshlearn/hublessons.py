@@ -80,7 +80,8 @@ class HubLessons:
     def phone_tabs(self, here: str) -> str:
         return ("<nav class='tabs' aria-label='View'>" + "".join(
             f"<a href='{href}'{' aria-current=page' if key == here else ''}>{label}</a>"
-            for key, label, href in (("radio", "Radio", "/phones"), ("lessons", "Lessons", "/phones/lessons"))) + "</nav>")
+            for key, label, href in (("radio", "Radio", "/phones"), ("lessons", "Lessons", "/phones/lessons"),
+                                    ("range", "Range test", "/phones/range"))) + "</nav>")
 
     # -- what each phone has --------------------------------------------------------
 

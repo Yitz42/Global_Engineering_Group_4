@@ -13,12 +13,17 @@ import java.util.logging.Logger
 typealias FrameHandler = (frame: ByteArray, src: String) -> Unit
 
 /** Sends single frames to a named node and reports frames received. Port of transport.py. */
+/** How the radio heard a packet: signal strength (dBm), signal to noise (dB), relays it took. Null where unknown. */
+data class Signal(val rssi: Int? = null, val snr: Double? = null, val hops: Int? = null)
+
 interface Transport {
     /** This node's id (a Meshtastic id like "!a1b2c3d4", or a simulator name). Empty until known. */
     val nodeId: String
     fun start(onFrame: FrameHandler)
     fun send(frame: ByteArray, dest: String)
     fun close() {}
+    /** The last packet from src as the radio heard it (a simulated radio doesn't know). */
+    fun lastSignal(src: String): Signal? = null
 }
 
 /** Keeps a minimum gap between transmissions, as a real radio needs. */

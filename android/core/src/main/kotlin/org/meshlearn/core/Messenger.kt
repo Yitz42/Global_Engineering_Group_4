@@ -70,8 +70,11 @@ class Messenger(
     }
 
     /** Forget queued messages of one type that a newer one replaces. Returns how many. */
-    fun dropPending(dest: String, type: String): Int =
-        db.execute("DELETE FROM outbox WHERE dest = ? AND type = ? AND status = 'pending'", dest, type)
+    fun dropPending(dest: String, type: String, onlySent: Boolean = false): Int =
+        db.execute("DELETE FROM outbox WHERE dest = ? AND type = ? AND status = 'pending'" + (if (onlySent) " AND attempts > 0" else ""), dest, type)
+
+    /** Whether a message is still waiting for its first try (the radio is busy with others). */
+    fun notYetSent(msgId: Long): Boolean = db.one("SELECT attempts FROM outbox WHERE msg_id = ? AND status = 'pending'", msgId)?.long("attempts") == 0L
 
     fun status(): Map<String, Long> {
         val counts = linkedMapOf("pending" to 0L, "acked" to 0L, "failed" to 0L)

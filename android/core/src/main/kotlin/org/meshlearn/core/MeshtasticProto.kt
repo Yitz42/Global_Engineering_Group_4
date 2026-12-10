@@ -10,7 +10,7 @@ import java.security.SecureRandom
  *   ToRadio   { MeshPacket packet = 1; uint32 want_config_id = 3; }
  *   FromRadio { uint32 id = 1; MeshPacket packet = 2; MyNodeInfo my_info = 3; uint32 config_complete_id = 7; }
  *   MeshPacket{ fixed32 from = 1; fixed32 to = 2; uint32 channel = 3; Data decoded = 4; fixed32 id = 6;
- *               uint32 hop_limit = 9; bool want_ack = 10; }
+ *               float rx_snr = 8; uint32 hop_limit = 9; bool want_ack = 10; int32 rx_rssi = 12; uint32 hop_start = 15; }
  *   Data      { PortNum portnum = 1; bytes payload = 2; }
  *   MyNodeInfo{ uint32 my_node_num = 1; }
  *
@@ -64,7 +64,8 @@ object MeshtasticProto {
 
     sealed class FromRadio {
         data class MyInfo(val nodeNum: Long) : FromRadio()
-        data class Packet(val from: Long, val to: Long, val channel: Int, val portnum: Int, val payload: ByteArray) : FromRadio()
+        data class Packet(val from: Long, val to: Long, val channel: Int, val portnum: Int, val payload: ByteArray,
+                          val signal: Signal = Signal()) : FromRadio()
         data class ConfigComplete(val id: Long) : FromRadio()
         object Other : FromRadio()
     }
@@ -88,8 +89,13 @@ object MeshtasticProto {
 
     private fun parsePacket(bytes: ByteArray): FromRadio {
         var from = 0L; var to = 0L; var channel = 0; var portnum = 0; var payload: ByteArray? = null
+        var snr: Double? = null; var rssi: Int? = null; var hopLimit: Int? = null; var hopStart: Int? = null
         Reader(bytes).forEachField { field, wire, r ->
             when {
+                field == 8 && wire == 5 -> snr = Float.fromBits(r.fixed32().toInt()).toDouble()
+                field == 9 && wire == 0 -> hopLimit = r.varint().toInt()
+                field == 12 && wire == 0 -> rssi = r.varint().toInt().takeIf { it != 0 }
+                field == 15 && wire == 0 -> hopStart = r.varint().toInt()
                 field == 1 && wire == 5 -> from = r.fixed32()
                 field == 2 && wire == 5 -> to = r.fixed32()
                 field == 3 && wire == 0 -> channel = r.varint().toInt()
@@ -104,7 +110,8 @@ object MeshtasticProto {
             }
         }
         val p = payload ?: return FromRadio.Other   // encrypted for someone else, or not decoded
-        return FromRadio.Packet(from, to, channel, portnum, p)
+        val hops = if (hopStart != null && hopLimit != null && hopStart!! >= hopLimit!!) hopStart!! - hopLimit!! else null
+        return FromRadio.Packet(from, to, channel, portnum, p, Signal(rssi, snr?.takeIf { it != 0.0 }, hops))
     }
 
     // -- protobuf wire format -------------------------------------------------

@@ -67,6 +67,7 @@ class PhoneService : Service() {
             },
             kiwixUrl = s.kiwixUrl, batchS = s.batchSeconds.toDouble(), adminPin = s.adminPin,
         )
+        p.rangeTest.location = AndroidLocation(applicationContext)
         p.start()
         if (s.hubId.isNotBlank()) p.sayHello()
         val srv = p.app.server(null, s.port)     // every network, including the hotspot

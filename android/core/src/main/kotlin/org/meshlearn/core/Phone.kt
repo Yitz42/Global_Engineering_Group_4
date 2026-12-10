@@ -33,6 +33,7 @@ class Phone(
     val db: Db
     val messenger: Messenger
     val seal: PhoneSeal
+    val rangeTest: RangeTest
     val app = App()
     private val flushLock = Object()
     @Volatile private var flushNow = false
@@ -64,6 +65,7 @@ class Phone(
         messenger = messengerFactory(::onMessage)
         seal = PhoneSeal(db)
         messenger.sealer = seal
+        rangeTest = RangeTest(messenger, { hubId }, File(dataDir, "range-tests"))
         loadPackFolder()
         routes()
     }
@@ -393,6 +395,7 @@ class Phone(
         when (message.type) {
             Protocol.ASSIGN -> p["a"].asMap()?.let { importAssignment(it, open = truthy(p["o"]), due = p["d"] as? String) }
             Protocol.SHELF -> importReading(p)
+            Protocol.PONG -> rangeTest.onPong(p, message.src)
             Protocol.OPEN -> {
                 val aid = p["a"]?.let { pyStr(it) } ?: ""
                 val version = p["v"]?.let { pyStr(it) } ?: ""
@@ -605,6 +608,53 @@ class Phone(
         app.add("GET", "/status") { status(it) }
         app.add("POST", "/status/sync", ::statusSync)
         app.add("POST", "/status/reload", ::statusReload)
+        app.add("GET", "/range", ::rangePage)
+        app.add("GET", "/api/range") { req ->
+            if (!isAdmin(req)) Response("not allowed".toByteArray(), 403, "text/plain")
+            else Response(Json.dumps(rangeTest.json()).toByteArray(), 200, "application/json")
+        }
+        app.add("POST", "/range") { req ->
+            if (isAdmin(req)) when (req.form["do"]) {
+                "start" -> rangeTest.start(req.form["every"]?.toIntOrNull() ?: 30, req.form["packets"]?.toIntOrNull() ?: 1)
+                "stop" -> rangeTest.stop()
+                "mark" -> rangeTest.markStart()
+                "ping" -> if (hubId.isNotBlank()) rangeTest.ping()
+            }
+            Response.redirect("/range")
+        }
+    }
+
+    /** The range test (RangeTest.kt): a tool for whoever sets up the radios, on the phone itself. */
+    fun rangePage(req: Request): Response {
+        if (!isAdmin(req)) {
+            return Response(Html.page("Range test", "<p>Open the range test in the MeshLearn app on this phone: Range test, on its first screen.</p>"), 403)
+        }
+        val t = rangeTest
+        fun opt(values: List<Int>, chosen: Int, unit: (Int) -> String) =
+            values.joinToString("") { "<option value='$it'${if (it == chosen) " selected" else ""}>${unit(it)}</option>" }
+        val noHub = if (hubId.isBlank()) "<p class='bad' role='alert'>This phone has no hub radio id yet. Set it in Settings, School.</p>" else ""
+        val runningControls = run {
+            "<form method='post' action='/range' class='row'><input type='hidden' name='do' value='stop'><button class='big danger'>Stop the test</button></form>" +
+                "<form method='post' action='/range' class='row'><input type='hidden' name='do' value='ping'><button class='secondary'>Ping now</button></form>" +
+                "<form method='post' action='/range' class='row'><input type='hidden' name='do' value='mark'><button class='secondary'>I am at the hub: measure from here</button></form>"
+        }
+        val idleControls = run {
+            "<form method='post' action='/range'><input type='hidden' name='do' value='start'>" +
+                "<label for='every'>Ping every</label><select id='every' name='every'>${opt(listOf(10, 15, 30, 60, 120), t.intervalS) { "$it seconds" }}</select>" +
+                "<label for='packets'>The hub answers with</label><select id='packets' name='packets'>" +
+                opt(listOf(1, 2, 5, 10, 20), t.packets) { if (it == 1) "1 packet (a short answer)" else "$it packets (like a lesson)" } + "</select>" +
+                "<p class='meta'>Start next to the hub laptop: distances count from where the test starts. Then walk or drive away, " +
+                "and keep this screen open.</p><button class='big'${if (hubId.isBlank()) " disabled" else ""}>Start the test</button></form>"
+        }
+        val body = noHub +
+            "<div class='card' id='where'><p class='meta'>Loading…</p></div>" +
+            "<div class='card'><div id='ctl-run'${if (t.running) "" else " hidden"}>$runningControls</div>" +
+            "<div id='ctl-idle'${if (t.running) " hidden" else ""}>$idleControls</div></div>" +
+            "<div class='grid' id='sum'></div>" +
+            "<div style='overflow-x:auto'><table id='log'><thead><tr><th>#</th><th>Time</th><th>Distance</th><th>Result</th>" +
+            "<th>Round trip</th><th>Signal here</th><th>Signal at hub</th></tr></thead><tbody></tbody></table></div>" +
+            "<p class='meta' id='csv'></p><script>$RANGE_JS</script>"
+        return Response(Html.page("Range test", body, extraCss = RANGE_CSS))
     }
 
     // -- courses and progress ---------------------------------------------------

@@ -173,6 +173,18 @@ def main() -> int:
                  lambda: (hub.db.one("SELECT grade FROM submissions WHERE assignment_id = 'a-seal'") or {"grade": None})["grade"])
         assert json.loads(hub.db.one("SELECT grade FROM submissions WHERE assignment_id = 'a-seal'")["grade"])["score"] == 1.0
         print("  ok: a reading by radio, and sealed messages both ways with the Kotlin phone")
+
+        # The range test: the phone pings, the hub answers with 3 packets of data, the phone checks them.
+        post("/range", {"do": "start", "every": "10", "packets": "3"})
+        wait_for("range test answers came back intact", lambda: json.loads(get("/api/range"))["summary"]["back"] >= 2, timeout=120)
+        state = json.loads(get("/api/range"))
+        assert all(r["bytes"] > 300 for r in state["rows"] if r["state"] == "Answer back"), state["rows"]
+        assert hub.db.one("SELECT COUNT(*) AS n FROM range_pings WHERE node_id = 'phone-1'")["n"] >= 2
+        post("/range", {"do": "stop"})
+        csv_path = state["csv"]
+        assert csv_path and os.path.isfile(csv_path) and "Answer back" in open(csv_path, encoding="utf-8").read(), csv_path
+        assert "Range test" in web.open(f"http://127.0.0.1:{HUB_HTTP}/phones/range", timeout=10).read().decode()
+        print("  ok: range test pings and checked answers, logged on both sides")
         print("PASSED")
         return 0
     except BaseException:

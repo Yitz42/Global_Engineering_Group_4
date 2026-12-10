@@ -197,6 +197,63 @@ class CoreTest {
         assertTrue(Html.picturesHtml("goat*2, hen", words = swa).contains("aria-label='Mbuzi, Kuku'"))
     }
 
+    @Test fun readsSignalStrengthFromTheRadio() {
+        val data = MeshtasticProto.Writer().apply { varintField(1, MeshtasticProto.PRIVATE_APP.toLong()); bytesField(2, byteArrayOf(1, 2)) }.bytes()
+        val packet = MeshtasticProto.Writer().apply {
+            fixed32Field(1, 0xa1b2c3d4L)
+            bytesField(4, data)
+            fixed32Field(8, java.lang.Float.floatToIntBits(6.25f).toLong() and 0xFFFFFFFFL)
+            varintField(9, 1)
+            varintField(12, -97L)
+            varintField(15, 3)
+        }.bytes()
+        val got = MeshtasticProto.parseFromRadio(MeshtasticProto.Writer().apply { bytesField(2, packet) }.bytes()) as MeshtasticProto.FromRadio.Packet
+        assertEquals(Signal(-97, 6.25, 2), got.signal)
+    }
+
+    @Test fun rangeTestMeasuresDistanceAndCheckedAnswers() {
+        // The same numbers as hubrange.py and Python's haversine.
+        assertEquals("b4f51ed61616", RangeTest.hash("MeshLearn range test"))
+        assertEquals(1258.0, Math.round(RangeTest.distanceM(GeoFix(-1.2921, 36.8219, 5.0, 0), GeoFix(-1.3000, 36.8300, 5.0, 0)) * 10) / 10.0, 0.5)
+        val link = Link(0.0, 5)
+        val dir = tmp()
+        var hubSide: Messenger? = null
+        hubSide = Messenger(link.node("hub"), db(dir, "hub.db"), { m ->   // a stand-in for hubrange.py
+            if (m.type == Protocol.PING) {
+                val d = "x".repeat(300)
+                hubSide!!.send(m.src, Protocol.PONG, mapOf("i" to m.payload["i"], "d" to d, "h" to RangeTest.hash(d), "rs" to -88, "sn" to 7.5))
+            }
+        }, retryS = 0.5)
+        val phone = Phone(File(dir, "phone"), "hub", "Test phone", { f, s -> JdbcDb(f.path, s) },
+            { h -> Messenger(link.node("phone-1"), db(dir, "outbox.db"), h, retryS = 0.5) }, batchS = 0.2)
+        var where = GeoFix(-1.2921, 36.8219, 4.0, System.currentTimeMillis())
+        phone.rangeTest.location = object : LocationSource {
+            override fun current() = where.copy(atMs = System.currentTimeMillis())
+        }
+        hubSide.start(); phone.start()
+        fun req(method: String, path: String, body: String = "", client: String = "127.0.0.1") =
+            phone.app.dispatch(Request(method, path, emptyMap(), emptyMap(), body.toByteArray(), client))
+        assertEquals(403, req("GET", "/range", client = "192.168.43.10").status)          // not for students on the hotspot
+        assertEquals(303, req("POST", "/range", "do=start&every=600&packets=2").status)
+        waitFor { phone.rangeTest.rows().isNotEmpty() && phone.rangeTest.state(phone.rangeTest.rows()[0]) == "Answer back" }
+        where = GeoFix(-1.3000, 36.8300, 6.0, System.currentTimeMillis())   // walked about 1.26 km
+        req("POST", "/range", "do=ping")
+        waitFor { phone.rangeTest.rows().size == 2 && phone.rangeTest.state(phone.rangeTest.rows()[1]) == "Answer back" }
+        val second = phone.rangeTest.rows()[1]
+        assertEquals(1258.0, second.distM!!, 2.0)
+        assertEquals(true, second.intact)
+        assertEquals(300, second.bytesBack)
+        assertEquals(-88, second.atHub?.rssi)
+        val json = String(req("GET", "/api/range").body)
+        assertTrue(json.contains("\"back\":2") || json.contains("\"back\": 2"))
+        req("POST", "/range", "do=stop")
+        val csv = phone.rangeTest.csvFile!!.readText().lines()
+        assertTrue(csv[0].startsWith("ping,sent,latitude,longitude"))
+        assertTrue(csv[2].contains(",Answer back,") && csv[2].contains(",300,true,"))
+        assertTrue(String(req("GET", "/range").body).contains("Start the test"))
+        hubSide.stop(); phone.stop()
+    }
+
     @Test fun messengerDeliversOverLossyLink() {
         val link = Link(0.3, 7)
         val dir = tmp()
