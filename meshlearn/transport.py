@@ -30,6 +30,10 @@ class Transport:
         """The last packet from src as the radio heard it: rssi (dBm), snr (dB), hops. Empty where unknown."""
         return {}
 
+    def problem(self) -> str:
+        """Why nothing can be sent right now (the radio was unplugged...), or "" when all is well."""
+        return ""
+
     def start(self, on_frame: FrameHandler) -> None:
         raise NotImplementedError
 
@@ -155,8 +159,13 @@ class MeshtasticTransport(Transport):
     caps relays (0 = direct only; None = the node's setting).
     """
 
+    RECONNECT_S = 5.0   # how often to look for a radio that went away
+
     def __init__(self, device: Optional[str] = None, host: Optional[str] = None, min_interval_s: float = 3.0,
-                 channel: Optional[int] = None, hop_limit: Optional[int] = None, ble: Optional[str] = None):
+                 channel: Optional[int] = None, hop_limit: Optional[int] = None, ble: Optional[str] = None,
+                 find_port: Optional[Callable[[], str]] = None):
+        """find_port, for a radio found by looking (--radio-serial auto), finds it again after it was unplugged:
+        Windows may give it a new COM port."""
         try:
             from pubsub import pub  # installed with meshtastic
             try:
@@ -172,16 +181,14 @@ class MeshtasticTransport(Transport):
         self._pacer = _Pacer(min_interval_s)
         self.channel = channel
         self.hop_limit = hop_limit
-        if ble:
-            self._iface = _ble_interface()(ble)
-        elif host:
-            from meshtastic.tcp_interface import TCPInterface
-            self._iface = TCPInterface(hostname=host)
-        else:
-            from meshtastic.serial_interface import SerialInterface
-            self._iface = SerialInterface(devPath=device)
-        info = self._iface.getMyNodeInfo() or {}
-        self.node_id = (info.get("user") or {}).get("id", "")
+        self._ble, self._host, self._device, self._find_port = ble, host, device, find_port
+        self._down_since: Optional[float] = None
+        self._why = ""
+        self._closed = False
+        self._state_lock = threading.Lock()
+        self.reconnects = 0
+        self._iface = self._open()
+        self.node_id = self._node_id(self._iface)
         if channel is None:
             from .radioports import meshlearn_channel
             found = meshlearn_channel(getattr(getattr(self._iface, "localNode", None), "channels", None))
@@ -194,12 +201,95 @@ class MeshtasticTransport(Transport):
         self._on_frame: Optional[FrameHandler] = None
         self._signals: Dict[str, dict] = {}
 
+    def _open(self):
+        if self._ble:
+            return _ble_interface()(self._ble)
+        if self._host:
+            from meshtastic.tcp_interface import TCPInterface
+            return TCPInterface(hostname=self._host)
+        from meshtastic.serial_interface import SerialInterface
+        return SerialInterface(devPath=self._device)
+
+    @staticmethod
+    def _node_id(iface) -> str:
+        return ((iface.getMyNodeInfo() or {}).get("user") or {}).get("id", "")
+
     def start(self, on_frame: FrameHandler) -> None:
         self._on_frame = on_frame
         self._pub.subscribe(self._receive, "meshtastic.receive")
+        self._pub.subscribe(self._lost, "meshtastic.connection.lost")
 
     def last_signal(self, src: str) -> dict:
         return dict(self._signals.get(src) or {})
+
+    # -- losing the radio and finding it again ------------------------------------------------
+    # Meshtastic notices a USB cable pulled out (or a radio switched off, or Bluetooth or Wi-Fi
+    # dropping) but never reconnects by itself, so the hub would go on saying all is well while
+    # nothing gets through. Instead: say so, hold messages back, and keep trying to reopen it.
+
+    def problem(self) -> str:
+        if self._down_since is None:
+            connected = getattr(self._iface, "isConnected", None)
+            if connected is not None and hasattr(connected, "is_set") and not connected.is_set():
+                self._went_down()  # a lost-connection notice that never came
+        since = self._down_since
+        if since is None:
+            return ""
+        when = time.strftime("%I:%M %p", time.localtime(since)).lstrip("0")
+        what = ("The radio was unplugged or switched off" if not (self._ble or self._host) else
+                "Lost the connection to the radio")
+        return f"{what} at {when}. " + (f"{self._why} " if self._why else "") + \
+            "The hub keeps trying, and sends what is waiting once it is back."
+
+    def _lost(self, interface=None) -> None:
+        if interface is not None and interface is not self._iface:
+            return  # another radio in this process, or the one we already replaced
+        self._went_down()
+
+    def _went_down(self) -> None:
+        with self._state_lock:
+            if self._closed or self._down_since is not None:
+                return
+            self._down_since = time.time()
+        log.warning("Lost the radio. Plug it back in (or switch it on): the hub reconnects by itself.")
+        threading.Thread(target=self._reconnect, name="radio-reconnect", daemon=True).start()
+
+    def _reconnect(self) -> None:
+        self._close_iface(self._iface)
+        while not self._closed:
+            time.sleep(self.RECONNECT_S)
+            if self._closed:
+                return
+            try:
+                if self._find_port:
+                    self._device = self._find_port()
+                iface = self._open()
+                node_id = self._node_id(iface)
+            except Exception as exc:
+                why = str(exc) if exc.__class__.__name__ == "NoRadioFound" and "More than one" in str(exc) else ""
+                self._why = why
+                log.debug("radio not back yet: %s", exc)
+                continue
+            if self._closed:
+                self._close_iface(iface)
+                return
+            if node_id and self.node_id and node_id != self.node_id:
+                log.warning("A different radio (%s) is plugged in now, instead of %s. Phones set up for %s "
+                            "won't reach it until their settings say %s.", node_id, self.node_id, self.node_id, node_id)
+            self.node_id = node_id or self.node_id
+            self._iface = iface
+            self._why = ""
+            self.reconnects += 1
+            with self._state_lock:
+                self._down_since = None
+            log.warning("The radio is back%s.", f" on {self._device}" if self._device else "")
+            return
+
+    def _close_iface(self, iface) -> None:
+        # Closing a dead link can hang (Bluetooth especially), so don't wait more than a few seconds.
+        closer = threading.Thread(target=iface.close, name="radio-close", daemon=True)
+        closer.start()
+        closer.join(timeout=5)
 
     def _receive(self, packet, interface=None):
         if interface is not None and interface is not self._iface:
@@ -220,19 +310,20 @@ class MeshtasticTransport(Transport):
                 log.exception("frame handler failed")
 
     def send(self, frame: bytes, dest: str) -> None:
+        if self._down_since is not None:
+            raise RuntimeError("the radio is not connected")
         self._pacer.wait()
         self._iface.sendData(frame, destinationId=dest, portNum=self._port, wantAck=True,
                              channelIndex=self.channel, hopLimit=self.hop_limit)
 
     def close(self) -> None:
-        try:
-            self._pub.unsubscribe(self._receive, "meshtastic.receive")
-        except Exception:
-            pass
-        # Disconnecting over Bluetooth can hang forever, so don't wait more than a few seconds.
-        closer = threading.Thread(target=self._iface.close, name="radio-close", daemon=True)
-        closer.start()
-        closer.join(timeout=5)
+        self._closed = True
+        for handler, topic in ((self._receive, "meshtastic.receive"), (self._lost, "meshtastic.connection.lost")):
+            try:
+                self._pub.unsubscribe(handler, topic)
+            except Exception:
+                pass
+        self._close_iface(self._iface)
 
 
 def _ble_interface():

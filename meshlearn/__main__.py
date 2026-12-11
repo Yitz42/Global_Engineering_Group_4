@@ -47,6 +47,7 @@ class _Stop(Exception):
 def _transport(args):
     if args.radio_ble or args.radio_serial or args.radio_host:
         device = args.radio_serial
+        find_port = choose_radio_port if device == "auto" else None
         if device == "auto":
             try:
                 device = choose_radio_port()
@@ -55,7 +56,7 @@ def _transport(args):
             print(f"Found the radio on {device}.")
         try:
             transport = MeshtasticTransport(device=device, host=args.radio_host, ble=args.radio_ble,
-                                            channel=args.radio_channel, hop_limit=args.radio_hops)
+                                            channel=args.radio_channel, hop_limit=args.radio_hops, find_port=find_port)
         except RuntimeError as exc:
             raise _Stop(str(exc)) from None
         except Exception as exc:

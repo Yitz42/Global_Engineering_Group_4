@@ -222,6 +222,10 @@ class HubUI:
         heard = f"phones last heard {ago(last)}" if last else "no phone heard yet"
         if kind == "UdpSimTransport":
             return True, "Simulated radio", f"{waiting} · {heard}"
+        trouble = getattr(self.messenger, "transport", None)
+        trouble = trouble.problem() if trouble is not None and hasattr(trouble, "problem") else ""
+        if trouble:
+            return False, "Radio not connected", f"{trouble} {waiting}."
         if status.get("failed"):
             return False, "Some messages failed", f"{_plural(status['failed'], 'message')} gave up · {waiting.lower()}"
         return True, "Radio connected", f"{waiting} · {heard}"

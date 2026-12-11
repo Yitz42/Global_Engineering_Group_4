@@ -2289,5 +2289,144 @@ class SchoolLanguageTests(EndToEndBase):
         self.assertEqual(self.hub.language_pack("hau")["strings"]["welcome.start"], "Fara")
 
 
+class _FakePub:
+    """Stands in for pypubsub, which meshtastic uses to report packets and lost connections."""
+
+    def __init__(self):
+        self.handlers = {}
+
+    def subscribe(self, handler, topic):
+        self.handlers.setdefault(topic, []).append(handler)
+
+    def unsubscribe(self, handler, topic):
+        self.handlers.get(topic, []).remove(handler)
+
+    def sendMessage(self, topic, **kw):
+        for handler in list(self.handlers.get(topic, [])):
+            handler(**kw)
+
+
+class _FakeSerialRadio:
+    """Stands in for meshtastic's SerialInterface: a radio on a COM port that can be unplugged."""
+    opened = []
+    plugged_in = True
+    radio_id = "!be47a8a2"
+
+    def __init__(self, devPath=None):
+        if not _FakeSerialRadio.plugged_in:
+            raise OSError(f"could not open port {devPath}")
+        self.devPath = devPath
+        self.isConnected = threading.Event()
+        self.isConnected.set()
+        self.sent = []
+        self.closed = False
+        _FakeSerialRadio.opened.append(self)
+
+    def getMyNodeInfo(self):
+        return {"user": {"id": _FakeSerialRadio.radio_id}}
+
+    def sendData(self, data, destinationId=None, **kw):
+        if self.closed or not self.isConnected.is_set():
+            raise OSError("port is closed")
+        self.sent.append((bytes(data), destinationId))
+
+    def close(self):
+        self.closed = True
+
+
+class RadioReconnectTests(unittest.TestCase):
+    """A hub radio unplugged and plugged back in (the first walk with real radios found the hub saying
+    "Radio connected" for an hour with no radio attached)."""
+
+    def setUp(self):
+        from meshlearn import transport as transport_mod
+        self.pub = _FakePub()
+        _FakeSerialRadio.opened, _FakeSerialRadio.plugged_in, _FakeSerialRadio.radio_id = [], True, "!be47a8a2"
+        portnums = types.SimpleNamespace(PortNum=types.SimpleNamespace(PRIVATE_APP=256))
+        modules = {
+            "pubsub": types.SimpleNamespace(pub=self.pub),
+            "meshtastic": types.ModuleType("meshtastic"),
+            "meshtastic.protobuf": types.SimpleNamespace(portnums_pb2=portnums),
+            "meshtastic.protobuf.portnums_pb2": portnums,
+            "meshtastic.serial_interface": types.SimpleNamespace(SerialInterface=_FakeSerialRadio),
+        }
+        patcher = mock.patch.dict("sys.modules", modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.ports = ["COM3"]
+        self.transport = transport_mod.MeshtasticTransport(device="COM3", channel=3, min_interval_s=0,
+                                                           find_port=self._find_port)
+        self.transport.RECONNECT_S = 0.05
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.hub = Hub(os.path.join(self.tmp, "hub.db"),
+                       lambda h: Messenger(self.transport, os.path.join(self.tmp, "out.db"), h, retry_s=0.05, poll_s=0.02))
+        self.hub.messenger.start()
+        self.addCleanup(self.hub.messenger.stop)
+        self.addCleanup(self.transport.close)
+
+    def _find_port(self):
+        if not _FakeSerialRadio.plugged_in:
+            raise radioports.NoRadioFound("No radio is plugged in.")
+        return self.ports[-1]
+
+    def _wait(self, check, timeout=5.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if check():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def _unplug(self, notice=True):
+        radio = _FakeSerialRadio.opened[-1]
+        _FakeSerialRadio.plugged_in = False
+        radio.isConnected.clear()
+        if notice:
+            self.pub.sendMessage("meshtastic.connection.lost", interface=radio)
+
+    def test_says_the_radio_is_gone_and_holds_messages_until_it_is_back(self):
+        self.assertTrue(self.hub._radio_state()[0])
+        self._unplug()
+        ok, head, detail = self.hub._radio_state()
+        self.assertFalse(ok)
+        self.assertEqual(head, "Radio not connected")
+        self.assertIn("unplugged", detail)
+        self.hub.messenger.send("!67437128", protocol.OPEN, {"a": "x1", "o": 1})
+        time.sleep(0.3)   # many retry periods: nothing is spent while the radio is away
+        row = self.hub.messenger._db.execute("SELECT attempts, status FROM outbox").fetchone()
+        self.assertEqual(row, (0, "pending"))
+        self.assertIn("1 message waiting", self.hub._radio_state()[2])
+
+        self.ports.append("COM6")             # Windows gave it a new port
+        _FakeSerialRadio.plugged_in = True
+        self.assertTrue(self._wait(lambda: self.transport.problem() == ""))
+        self.assertEqual(_FakeSerialRadio.opened[-1].devPath, "COM6")
+        self.assertTrue(_FakeSerialRadio.opened[0].closed)
+        self.assertTrue(self._wait(lambda: _FakeSerialRadio.opened[-1].sent))
+        self.assertEqual(_FakeSerialRadio.opened[-1].sent[0][1], "!67437128")
+        self.assertTrue(self.hub._radio_state()[0])
+        self.assertEqual(self.transport.reconnects, 1)
+
+    def test_notices_a_lost_radio_even_without_meshtastic_saying_so(self):
+        self._unplug(notice=False)
+        self.assertIn("unplugged", self.transport.problem())
+        _FakeSerialRadio.plugged_in = True
+        self.assertTrue(self._wait(lambda: self.transport.problem() == ""))
+        self.assertEqual(len(_FakeSerialRadio.opened), 2)
+
+    def test_packets_from_the_old_radio_are_ignored_after_reconnecting(self):
+        heard = []
+        self.transport._on_frame = lambda frame, src: heard.append(src)
+        old = _FakeSerialRadio.opened[-1]
+        self._unplug()
+        _FakeSerialRadio.plugged_in = True
+        self.assertTrue(self._wait(lambda: self.transport.problem() == ""))
+        packet = {"decoded": {"portnum": "PRIVATE_APP", "payload": b"x"}, "fromId": "!67437128"}
+        self.pub.sendMessage("meshtastic.receive", packet=packet, interface=old)
+        self.pub.sendMessage("meshtastic.receive", packet=packet, interface=_FakeSerialRadio.opened[-1])
+        self.assertEqual(heard, ["!67437128"])
+
+
 if __name__ == "__main__":
     unittest.main()

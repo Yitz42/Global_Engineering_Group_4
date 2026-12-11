@@ -89,6 +89,7 @@ class Messenger:
         self._assembler = protocol.Assembler(keys=self._open_keys)
         self._running = False
         self._thread: Optional[threading.Thread] = None
+        self._radio_was_down = False
 
     # -- public API ---------------------------------------------------------
 
@@ -179,7 +180,26 @@ class Messenger:
         self.transport.send(frame, dest)
         self.frames_sent += 1
 
+    def _transport_problem(self) -> str:
+        problem = getattr(self.transport, "problem", None)   # any object with send() and start() will do
+        return problem() if problem else ""
+
+    def _radio_down(self) -> bool:
+        """While the radio is away nothing is sent, so no message uses up its tries; once it is back,
+        everything waiting goes at once."""
+        if self._transport_problem():
+            self._radio_was_down = True
+            return True
+        if self._radio_was_down:
+            self._radio_was_down = False
+            with self._lock:
+                self._db.execute("UPDATE outbox SET next_try = 0 WHERE status = 'pending'")
+                self._db.commit()
+        return False
+
     def _send_due(self) -> None:
+        if self._radio_down():
+            return
         now = time.time()
         with self._lock:
             due = self._db.execute(
@@ -226,6 +246,8 @@ class Messenger:
 
     def _send_control(self, msg_type: str, payload: dict, dest: str) -> None:
         """ACK/NACK: fire and forget (a lost one is covered by the sender's probe)."""
+        if self._transport_problem():
+            return   # the sender's probe asks again once the radio is back
         chosen = self._send_key(dest)
         _, frames = protocol.encode(msg_type, payload, key=chosen[1] if chosen else None)
         try:
