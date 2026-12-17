@@ -286,11 +286,7 @@ class HubPresent:
         poll = self.current_poll()
         phones = self.db.all("SELECT node_id, name, info FROM phones ORDER BY last_seen DESC")
         chosen = poll["phone"] if poll else (phones[0]["node_id"] if phones else "")
-        address = self.setting("present_address")
-        if not address:   # a phone that told the hub its hotspot address in its hello
-            for ph in phones:
-                if ph["node_id"] == chosen and ph["info"]:
-                    address = str(json.loads(ph["info"]).get("w") or "")
+        address = self.reported_address(chosen) or self.setting("present_address")
         title = poll["title"] if poll else DEFAULT_TITLE
         text = questions_text(poll["questions"]) if poll else DEFAULT_QUESTIONS
         options = "".join(f"<option value='{esc(ph['node_id'])}'{' selected' if ph['node_id'] == chosen else ''}>"
@@ -381,6 +377,14 @@ class HubPresent:
             f"<textarea readonly rows='12' style='width:100%;font-family:monospace;font-size:12px' aria-label='Database rules'>{esc(rules)}</textarea>"
             "</details>")
 
+    def reported_address(self, phone: str) -> str:
+        """The address the phone gave in its last hello: Android picks a new hotspot address now and then."""
+        row = self.db.one("SELECT info FROM phones WHERE node_id = ?", (phone,)) if phone else None
+        try:
+            return str(json.loads(row["info"]).get("w") or "") if row and row["info"] else ""
+        except ValueError:
+            return ""
+
     def present_send(self, req: Request) -> Response:
         phone = req.form.get("phone", "")
         questions = parse_questions(req.form.get("questions", ""))
@@ -416,7 +420,7 @@ class HubPresent:
 
     def present_data(self) -> dict:
         poll = self.current_poll()
-        address = self.setting("present_address").strip()
+        address = (self.reported_address(poll["phone"]) if poll else "") or self.setting("present_address").strip()
         url = (address if address.startswith("http") else f"http://{address}") + "/live" if address else ""
         wifi = self.setting("present_wifi").strip()
         out: dict = {"poll": None, "wifi": wifi, "wifi_qr": wifi_qr(wifi, self.setting("present_password").strip()) if wifi else "",

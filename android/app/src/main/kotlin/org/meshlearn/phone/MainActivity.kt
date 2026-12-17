@@ -1475,6 +1475,7 @@ class MainActivity : Activity() {
             out += Manifest.permission.ACCESS_FINE_LOCATION
         }
         if (Build.VERSION.SDK_INT >= 33) out += Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= 37) out += LOCAL_NETWORK   // the student site on the hotspot
         return out.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     }
 
@@ -1500,7 +1501,10 @@ class MainActivity : Activity() {
             scanAfterPermission = false
             if (stack.last() == Screen.RADIO && neededPermissions().isEmpty()) render()
         }
-        if (grantResults.any { it != PackageManager.PERMISSION_GRANTED }) {
+        val refused = permissions.filterIndexed { n, _ -> grantResults.getOrNull(n) != PackageManager.PERMISSION_GRANTED }
+        if (LOCAL_NETWORK in refused) {
+            Toast.makeText(this, "Allow nearby devices, or students on the hotspot can't open the site.", Toast.LENGTH_LONG).show()
+        } else if (refused.isNotEmpty()) {
             Toast.makeText(this, "Bluetooth permission is needed to talk to the radio.", Toast.LENGTH_LONG).show()
         }
     }
@@ -1563,6 +1567,8 @@ class MainActivity : Activity() {
         const val EXTRA_SCREEN = "screen"
         const val SCREEN_SETTINGS = "settings"
         private const val RANGE_PERMISSION = 3
+        /** Android 17's local network permission (Manifest.permission.ACCESS_LOCAL_NETWORK). */
+        private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         private const val STORE_CARD = 201
         private const val STORE_PHONE = 202
 
