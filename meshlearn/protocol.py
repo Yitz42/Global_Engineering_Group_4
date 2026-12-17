@@ -62,6 +62,8 @@ RESULT = "r"   # hub -> phone: a batch of grades
 SHELF = "l"    # hub -> phone: one of the teacher's readings for the library, or that one is deleted
 PING = "p"     # phone -> hub: range test, with where the phone is (hubrange.py)
 PONG = "q"     # hub -> phone: the answer, with the data the phone asked for
+POLL = "v"     # hub -> phone: live questions for an audience, or that they are closed (hubpresent.py)
+VOTES = "w"    # phone -> hub: the audience's answers, gathered for a few seconds
 ACK = "k"      # message received in full
 NACK = "x"     # message incomplete: these pieces are missing
 

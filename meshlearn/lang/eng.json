@@ -257,7 +257,21 @@
   "status.only_teacher": "Only the teacher can do that (open this page on the phone itself, or enter the PIN).",
   "status.cant_reach": "Could not reach the teacher hub at {url}: {error}",
   "status.copied": "Copied from the teacher hub: {n} new or updated assignments.",
-  "status.loaded": "Loaded from the card: {n} new or updated assignments."
+  "status.loaded": "Loaded from the card: {n} new or updated assignments.",
+  "live.title": "Live questions",
+  "live.waiting": "The questions aren't here yet. Keep this page open: they appear by themselves.",
+  "live.closed": "The questions are closed. Thank you for taking part!",
+  "live.name": "Your first name (if you like)",
+  "live.words": "Your answer",
+  "live.send": "Send my answers",
+  "live.none": "Answer at least one question.",
+  "live.thanks": "Thank you! Your answers are on their way.",
+  "live.saved": "Saved on this phone",
+  "live.radio": "Going by radio to the presenter's laptop",
+  "live.radio_in": "Leaves in {n} s, together with everyone else's",
+  "live.arrived": "On the presenter's screen",
+  "live.change": "Change my answers",
+  "live.how": "No internet here: this phone gathers everyone's answers and sends them by long-range radio."
  },
  "notes": {
   "tab.home": "Tab at the top of every page",
@@ -280,6 +294,7 @@
   "form.flagged": "Shown on the review page beside questions the student ticked",
   "form.unsure": "A box the student ticks when they are not sure their answer is right; it never changes the mark",
   "results.note": "A short note from the teacher about one answer",
-  "status.title": "The page for the person who looks after the phone"
+  "status.title": "The page for the person who looks after the phone",
+  "live.radio_in": "Keep {n}: the seconds until the answers leave by radio"
  }
 }

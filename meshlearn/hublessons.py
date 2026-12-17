@@ -81,7 +81,7 @@ class HubLessons:
         return ("<nav class='tabs' aria-label='View'>" + "".join(
             f"<a href='{href}'{' aria-current=page' if key == here else ''}>{label}</a>"
             for key, label, href in (("radio", "Radio", "/phones"), ("lessons", "Lessons", "/phones/lessons"),
-                                    ("range", "Range test", "/phones/range"))) + "</nav>")
+                                    ("range", "Range test", "/phones/range"), ("present", "Live questions", "/present"))) + "</nav>")
 
     # -- what each phone has --------------------------------------------------------
 

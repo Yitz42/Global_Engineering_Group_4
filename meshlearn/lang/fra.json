@@ -242,7 +242,21 @@
   "status.only_teacher": "Seul l’enseignant peut faire cela (ouvrez cette page sur le téléphone lui-même, ou saisissez le code PIN).",
   "status.cant_reach": "Impossible de joindre l’ordinateur de l’enseignant à {url} : {error}",
   "status.copied": "Copié depuis l’ordinateur de l’enseignant : devoirs nouveaux ou mis à jour : {n}.",
-  "status.loaded": "Chargé depuis la carte : devoirs nouveaux ou mis à jour : {n}."
+  "status.loaded": "Chargé depuis la carte : devoirs nouveaux ou mis à jour : {n}.",
+  "live.title": "Questions en direct",
+  "live.waiting": "Les questions ne sont pas encore arrivées. Gardez cette page ouverte : elles s'afficheront toutes seules.",
+  "live.closed": "Les questions sont closes. Merci d'avoir participé !",
+  "live.name": "Votre prénom (si vous voulez)",
+  "live.words": "Votre réponse",
+  "live.send": "Envoyer mes réponses",
+  "live.none": "Répondez à au moins une question.",
+  "live.thanks": "Merci ! Vos réponses sont en route.",
+  "live.saved": "Enregistrées sur ce téléphone",
+  "live.radio": "En route par radio vers l'ordinateur du présentateur",
+  "live.radio_in": "Départ dans {n} s, avec celles des autres",
+  "live.arrived": "Sur l'écran du présentateur",
+  "live.change": "Modifier mes réponses",
+  "live.how": "Pas d'internet ici : ce téléphone rassemble les réponses de tous et les envoie par radio longue portée."
  },
  "pictures": {
   "apple": "Pomme",

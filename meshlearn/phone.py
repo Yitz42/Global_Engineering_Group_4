@@ -37,6 +37,7 @@ from . import protocol
 from .db import Database
 from .language import Strings
 from .messenger import Messenger
+from .phonelive import PhoneLive
 from .phoneseal import PhoneSeal
 from .phonesignin import PhoneSignIn
 from .zipapps import PhoneApps
@@ -65,6 +66,8 @@ CREATE TABLE IF NOT EXISTS reading (
     student TEXT PRIMARY KEY, file TEXT NOT NULL, title TEXT NOT NULL, collection TEXT NOT NULL, at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS shelf (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, version TEXT NOT NULL, added REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS live_out (token TEXT PRIMARY KEY, poll TEXT NOT NULL, name TEXT NOT NULL, answers TEXT NOT NULL,
+    at REAL NOT NULL, msg_id INTEGER);
 """
 MAX_OPEN_S = 6 * 3600  # an assignment opened longer ago than this: timing unknown
 
@@ -113,7 +116,7 @@ def _size(num: float) -> str:
     return f"{num:.1f} GB"
 
 
-class Phone(PhoneSignIn, PhoneApps, PhoneSeal):
+class Phone(PhoneSignIn, PhoneApps, PhoneSeal, PhoneLive):
     def __init__(self, data_dir: str, hub_id: str, name: str, messenger_factory, kiwix_url: str = "",
                  batch_s: float = 120.0, admin_pin: str = ""):
         os.makedirs(data_dir, exist_ok=True)
@@ -436,6 +439,8 @@ class Phone(PhoneSignIn, PhoneApps, PhoneSeal):
                                 (1 if p.get("o") else 0, p.get("d") or "", aid))
             elif p.get("o"):
                 self.messenger.send(self.hub_id, protocol.NEED, {"a": aid, "v": version})
+        elif message.type == protocol.POLL:
+            self.on_poll(p)
         elif message.type == protocol.RESULT:
             for r in p.get("r") or []:
                 self.db.execute(
@@ -509,6 +514,7 @@ class Phone(PhoneSignIn, PhoneApps, PhoneSeal):
         while self._running:
             try:
                 self.flush_submissions()
+                self.flush_live()
             except Exception:
                 log.exception("sending submissions failed")
             self._flush.wait(min(1.0, max(self.batch_s / 4, 0.1)))
@@ -644,6 +650,7 @@ class Phone(PhoneSignIn, PhoneApps, PhoneSeal):
         app.add_route("GET", "/status", self.status)
         app.add_route("POST", "/status/sync", self.status_sync)
         app.add_route("POST", "/status/reload", self.status_reload)
+        self._live_routes()
 
     # -- courses and progress ---------------------------------------------------
 

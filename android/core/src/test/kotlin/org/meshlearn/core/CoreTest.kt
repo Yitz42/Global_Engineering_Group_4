@@ -211,6 +211,59 @@ class CoreTest {
         assertEquals(Signal(-97, 6.25, 2), got.signal)
     }
 
+    @Test fun liveQuestionsGoOutAndAnswersComeBackTogether() {
+        // The same cleaning as hubpresent.py.
+        val qs = Live.cleanQuestions(listOf(mapOf("p" to " Would it help? ", "o" to listOf("Yes", "", "No")), mapOf("p" to "What first?"),
+            mapOf("p" to "One", "o" to listOf("only")), mapOf("p" to "")))
+        assertEquals(listOf(mapOf("p" to "Would it help?", "o" to listOf("Yes", "No")), mapOf("p" to "What first?"), mapOf("p" to "One")), qs)
+        assertEquals(listOf(1L, "Reading", null), Live.cleanAnswers(qs, listOf(1L, "  Reading  ", true)))
+        assertEquals(listOf(null, null, null), Live.cleanAnswers(qs, listOf(5L)))
+
+        val link = Link(0.0, 5)
+        val dir = tmp()
+        val votes = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any?>>()
+        val hubSide = Messenger(link.node("hub"), db(dir, "hub.db"), { m -> if (m.type == Protocol.VOTES) votes.add(m.payload) }, retryS = 0.5)
+        val phone = Phone(File(dir, "phone"), "hub", "Test phone", { f, s -> JdbcDb(f.path, s) },
+            { h -> Messenger(link.node("phone-1"), db(dir, "outbox.db"), h, retryS = 0.5) }, batchS = 0.2)
+        hubSide.start(); phone.start()
+        fun req(method: String, path: String, body: String = "", cookie: String = ""): Response {
+            val (p, q) = path.split("?").let { it[0] to (it.getOrNull(1) ?: "") }
+            return phone.app.dispatch(Request(method, p, Html.parseQs(q), if (cookie.isEmpty()) emptyMap() else mapOf("cookie" to cookie),
+                body.toByteArray(), "192.168.43.20"))
+        }
+        assertTrue(String(req("GET", "/live").body).contains("here yet"))
+        hubSide.send("phone-1", Protocol.POLL, mapOf("i" to "ab12cd", "T" to "Our talk", "on" to 1,
+            "q" to listOf(mapOf("p" to "Would it help?", "o" to listOf("Yes", "Maybe", "No")), mapOf("p" to "What first?"))))
+        waitFor { phone.live.poll() != null }
+        fun person(form: String): String {
+            val first = req("GET", "/live")
+            assertTrue(String(first.body).contains("Would it help?"))
+            val cookie = first.headers["Set-Cookie"]!!.substringBefore(';')
+            assertEquals(303, req("POST", "/live", form, cookie).status)
+            return cookie
+        }
+        val ana = person("name=Ana&q0=0&q1=Reading")
+        person("q0=2&q1=")
+        person("q0=&q1=+++")                                   // nothing answered: nothing saved
+        assertEquals("saved", phone.live.status(ana.substringAfter('='))["state"])
+        assertNull(phone.live.flushLive())                    // waits a few seconds for others
+        phone.live.flushLive(force = true)
+        waitFor { phone.live.status(ana.substringAfter('='))["state"] == "arrived" }
+        assertEquals(1, votes.size)                           // both people in one radio message
+        val people = votes[0]["r"].asList()!!.map { it.asMap()!! }
+        assertEquals("ab12cd", votes[0]["i"])
+        assertEquals(listOf("Ana"), people.mapNotNull { it["n"] })
+        assertEquals(listOf(listOf(0L, "Reading"), listOf(2L, null)), people.map { it["a"] })
+        assertTrue(String(req("GET", "/live", cookie = ana).body).contains("On the presenter"))
+        assertTrue(String(req("GET", "/live?change=1", cookie = ana).body).contains("Reading"))
+        hubSide.send("phone-1", Protocol.POLL, mapOf("i" to "ab12cd", "on" to 0))
+        waitFor { phone.live.poll()?.get("on") == false }
+        assertTrue(String(req("GET", "/live", cookie = ana).body).contains("questions are closed"))
+        assertEquals(303, req("POST", "/live", "q0=1", ana).status)
+        assertNull(phone.live.flushLive(force = true))   // closed: nothing new saved
+        hubSide.stop(); phone.stop()
+    }
+
     @Test fun rangeTestMeasuresDistanceAndCheckedAnswers() {
         // The same numbers as hubrange.py and Python's haversine.
         assertEquals("b4f51ed61616", RangeTest.hash("MeshLearn range test"))

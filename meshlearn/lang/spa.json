@@ -242,7 +242,21 @@
   "status.only_teacher": "Solo el docente puede hacer eso (abre esta página en el propio teléfono o escribe el PIN).",
   "status.cant_reach": "No se pudo conectar con el portátil del docente en {url}: {error}",
   "status.copied": "Copiado del portátil del docente: tareas nuevas o actualizadas: {n}.",
-  "status.loaded": "Cargado desde la tarjeta: tareas nuevas o actualizadas: {n}."
+  "status.loaded": "Cargado desde la tarjeta: tareas nuevas o actualizadas: {n}.",
+  "live.title": "Preguntas en vivo",
+  "live.waiting": "Las preguntas aún no han llegado. Deja esta página abierta: aparecerán solas.",
+  "live.closed": "Las preguntas están cerradas. ¡Gracias por participar!",
+  "live.name": "Tu nombre (si quieres)",
+  "live.words": "Tu respuesta",
+  "live.send": "Enviar mis respuestas",
+  "live.none": "Responde al menos una pregunta.",
+  "live.thanks": "¡Gracias! Tus respuestas están en camino.",
+  "live.saved": "Guardadas en este teléfono",
+  "live.radio": "Viajando por radio a la computadora del presentador",
+  "live.radio_in": "Salen en {n} s, junto con las de los demás",
+  "live.arrived": "En la pantalla del presentador",
+  "live.change": "Cambiar mis respuestas",
+  "live.how": "Aquí no hay internet: este teléfono reúne las respuestas de todos y las envía por radio de largo alcance."
  },
  "pictures": {
   "apple": "Manzana",

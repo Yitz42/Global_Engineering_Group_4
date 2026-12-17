@@ -34,7 +34,10 @@ class Phone(
     val messenger: Messenger
     val seal: PhoneSeal
     val rangeTest: RangeTest
+    val live: Live
     val app = App()
+    /** Where people reach this phone's pages ("10.1.2.3:8080"), for the hub's presenter screen; the app fills it in. */
+    @Volatile var siteAddress: String = ""
     private val flushLock = Object()
     @Volatile private var flushNow = false
     @Volatile private var running = false
@@ -66,6 +69,7 @@ class Phone(
         seal = PhoneSeal(db)
         messenger.sealer = seal
         rangeTest = RangeTest(messenger, { hubId }, File(dataDir, "range-tests"))
+        live = Live(db, messenger, { hubId }, ::words, ::page, ::flush)
         loadPackFolder()
         routes()
     }
@@ -108,7 +112,7 @@ class Phone(
         messenger.send(hubId, Protocol.HELLO, linkedMapOf(
             "n" to name, "f" to dataDir.usableSpace / (1024 * 1024), "l" to libraryItems().size.toLong(),
             "sw" to VERSION, "inv" to inventory(), "L" to shelfVersions(),
-        ))
+        ).apply { if (siteAddress.isNotBlank()) put("w", siteAddress) })
     }
 
     // -- the teacher's readings (hubshelf.py) ------------------------------------
@@ -396,6 +400,7 @@ class Phone(
             Protocol.ASSIGN -> p["a"].asMap()?.let { importAssignment(it, open = truthy(p["o"]), due = p["d"] as? String) }
             Protocol.SHELF -> importReading(p)
             Protocol.PONG -> rangeTest.onPong(p, message.src)
+            Protocol.POLL -> live.onPoll(p)
             Protocol.OPEN -> {
                 val aid = p["a"]?.let { pyStr(it) } ?: ""
                 val version = p["v"]?.let { pyStr(it) } ?: ""
@@ -468,6 +473,7 @@ class Phone(
         while (running) {
             try {
                 flushSubmissions()
+                live.flushLive()
             } catch (e: Exception) {
                 log.log(Level.WARNING, "sending submissions failed", e)
             }
@@ -609,6 +615,7 @@ class Phone(
         app.add("POST", "/status/sync", ::statusSync)
         app.add("POST", "/status/reload", ::statusReload)
         app.add("GET", "/range", ::rangePage)
+        live.routes(app)
         app.add("GET", "/api/range") { req ->
             if (!isAdmin(req)) Response("not allowed".toByteArray(), 403, "text/plain")
             else Response(Json.dumps(rangeTest.json()).toByteArray(), 200, "application/json")
@@ -1591,7 +1598,9 @@ CREATE TABLE IF NOT EXISTS newcomers (name TEXT PRIMARY KEY, pic TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS reading (
     student TEXT PRIMARY KEY, file TEXT NOT NULL, title TEXT NOT NULL, collection TEXT NOT NULL, at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS shelf (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, version TEXT NOT NULL, added REAL NOT NULL)"""
+CREATE TABLE IF NOT EXISTS shelf (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, version TEXT NOT NULL, added REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS live_out (token TEXT PRIMARY KEY, poll TEXT NOT NULL, name TEXT NOT NULL, answers TEXT NOT NULL,
+    at REAL NOT NULL, msg_id INTEGER)"""
 
         /** Python's str.capitalize(): first letter upper, the rest lower. */
         fun capitalize(s: String) = if (s.isEmpty()) s else s.substring(0, 1).uppercase() + s.substring(1).lowercase()

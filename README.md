@@ -107,7 +107,8 @@ The five students on the demo phone (Lena, Ana, Bruno, Kofi, Mateus) send their 
    ```
    Drop `--dry-run` to download. Run it again to resume an interrupted download. To download what was chosen on the hub page, use `--from-hub hub-data` in place of `--sd-gb`.
 7. **Test the range.** In the phone app, **Range test** pings the hub every 10 to 120 seconds while someone walks or drives away with the phone. Each ping carries the phone's GPS position and distance from the start; the hub answers with 1 to 20 packets of data and how strongly it heard the phone, and the phone checks the data arrived intact. The phone shows each result live and keeps a CSV log on its memory card; the hub lists what it heard under **Phones and radio**, **Range test**.
-8. **Back up the school.** The hub's **Backup** page saves everything in one file: classes, students, assignments, every answer and mark, pictures, recordings, the library choices, the teachers and the school key. The hub keeps one a day by itself (the last 7). A backup can be downloaded, or copied to a memory card or USB drive to keep away from the laptop. Bringing one back first saves what is there now, so it can be undone. Downloaded Kolibri lessons and books are not in a backup; they download again.
+8. **Let an audience try it.** For a talk or a school visit, **Phones and radio**, **Live questions** sends up to 6 short questions by radio to a village phone. People in the room join the phone's hotspot and open its `/live` page (the presenter screen shows both QR codes). The phone gathers everyone's answers for a few seconds and sends them back as one radio message, and the presenter screen shows bars, written answers and the radio packets arriving. People who aren't in the room can answer on a public page (`docs/live`, served by GitHub Pages) through a free Firebase Realtime Database; their answers join the same results. The hub page shows the database rules to paste in. Audience answers never reach the class lists or marking.
+9. **Back up the school.** The hub's **Backup** page saves everything in one file: classes, students, assignments, every answer and mark, pictures, recordings, the library choices, the teachers and the school key. The hub keeps one a day by itself (the last 7). A backup can be downloaded, or copied to a memory card or USB drive to keep away from the laptop. Bringing one back first saves what is there now, so it can be undone. Downloaded Kolibri lessons and books are not in a backup; they download again.
 
 ## How the work is organized
 
@@ -333,6 +334,8 @@ meshlearn/
   hubshelf.py        the teacher's readings, sent to every phone's library by radio
   hubseal.py         sealed messages: the school key, and which phones seal
   hubrange.py        the range test's hub side: answering pings, the Range test tab
+  hubpresent.py      live questions for an audience: sending them, the presenter screen, answers from online
+  phonelive.py       live questions on the phone: the /live page, answers batched into one radio message
   phoneseal.py       sealed messages on the phone
   ownpics.py         the school's own pictures, small enough for the radio
   hublessons.py      what each phone has, filling a memory card, the printed setup card
@@ -348,6 +351,7 @@ meshlearn/
   sample_assignment.json
 tests/test_meshlearn.py, tests/test_school.py
 docs/hardware.md, docs/android-setup.md
+docs/live/           the public page for answering live questions from anywhere (GitHub Pages)
 ```
 
 ## Tests

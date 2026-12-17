@@ -35,6 +35,8 @@ object Protocol {
     const val SHELF = "l"   // hub -> phone: one of the teacher's readings, or that one is deleted
     const val PING = "p"    // phone -> hub: range test (RangeTest.kt)
     const val PONG = "q"    // hub -> phone: the answer, with the data asked for
+    const val POLL = "v"    // hub -> phone: live questions for an audience, or that they are closed (Live.kt)
+    const val VOTES = "w"   // phone -> hub: the audience's answers, gathered for a few seconds
     const val ACK = "k"
     const val NACK = "x"
 

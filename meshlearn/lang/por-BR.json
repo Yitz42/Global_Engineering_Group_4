@@ -166,7 +166,21 @@
   "status.cant_reach": "Não foi possível acessar o computador do professor em {url}: {error}",
   "status.copied": "Copiado do computador do professor: atividades novas ou atualizadas: {n}.",
   "status.loaded": "Carregado do cartão: atividades novas ou atualizadas: {n}.",
-  "results.note": "Do seu professor: {note}"
+  "results.note": "Do seu professor: {note}",
+  "live.title": "Perguntas ao vivo",
+  "live.waiting": "As perguntas ainda não chegaram. Deixe esta página aberta: elas aparecem sozinhas.",
+  "live.closed": "As perguntas foram encerradas. Obrigado por participar!",
+  "live.name": "Seu primeiro nome (se quiser)",
+  "live.words": "Sua resposta",
+  "live.send": "Enviar minhas respostas",
+  "live.none": "Responda pelo menos uma pergunta.",
+  "live.thanks": "Obrigado! Suas respostas estão a caminho.",
+  "live.saved": "Salvas neste celular",
+  "live.radio": "Indo por rádio para o computador de quem apresenta",
+  "live.radio_in": "Saem em {n} s, junto com as dos outros",
+  "live.arrived": "Na tela de quem apresenta",
+  "live.change": "Mudar minhas respostas",
+  "live.how": "Aqui não tem internet: este celular junta as respostas de todos e envia por rádio de longo alcance."
  },
  "pictures": {
   "dog": "Cachorro",

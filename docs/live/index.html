@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeshLearn · answer from anywhere</title>
+<meta name="description" content="Try MeshLearn: answer the live questions from a MeshLearn talk, from anywhere.">
+<!--
+  The public half of MeshLearn's live questions (meshlearn/hubpresent.py). People in the room answer on the village
+  phone's Wi-Fi and their answers reach the teacher's laptop by LoRa radio. People elsewhere answer here: this page
+  reads the questions from a Firebase Realtime Database and adds the answer there, and the teacher hub collects it
+  into the same results. The database comes from ?db=<name>.firebaseio.com, or from window.MESHLEARN_DB in config.js.
+-->
+<script src="config.js"></script>
+<style>
+:root{--ink:#1d2433;--muted:#5d6779;--line:#dfe4ec;--soft:#f4f6fa;--brand:#1f6f5c;--brand2:#2f9b7f;--warm:#e8a33d;--card:#fff;--bad:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--soft);line-height:1.45}
+header{background:var(--brand);color:#fff;padding:22px 20px 26px}
+header .wrap{max-width:720px;margin:0 auto}
+header p{margin:6px 0 0;opacity:.92}
+h1{margin:0;font-size:clamp(24px,5vw,34px)}
+h2{font-size:21px;margin:0 0 10px}
+main{max-width:720px;margin:-12px auto 40px;padding:0 14px;display:flex;flex-direction:column;gap:16px}
+.card{background:var(--card);border-radius:16px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
+.muted{color:var(--muted)}
+.small{font-size:14px}
+label.name{display:block;font-weight:600;margin-bottom:6px}
+input[type=text],textarea{width:100%;font:inherit;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
+textarea{min-height:90px;resize:vertical}
+fieldset{border:0;margin:0 0 20px;padding:0}
+legend{font-weight:700;font-size:18px;margin-bottom:10px;padding:0}
+.opt{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px;cursor:pointer}
+.opt input{width:20px;height:20px;accent-color:var(--brand);margin:0}
+.opt:has(input:checked){border-color:var(--brand);background:#eaf5f1}
+.opt:focus-within{outline:3px solid #9fd8c4;outline-offset:1px}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;padding:14px 20px;background:var(--brand);color:#fff;cursor:pointer;width:100%}
+button.secondary{background:#fff;color:var(--brand);border:1px solid var(--brand);width:auto;padding:10px 16px}
+button:disabled{opacity:.6;cursor:default}
+.msg{border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.msg.bad{background:#fdecea;color:var(--bad)}
+.msg.ok{background:#eaf5f1}
+.routes{list-style:none;padding:0;margin:14px 0 0;display:flex;flex-direction:column;gap:8px}
+.routes li{background:var(--soft);border-radius:10px;padding:10px 12px;font-size:15px}
+.routes b{display:block;font-size:13px;color:var(--brand);text-transform:uppercase;letter-spacing:.04em}
+.routes i{font-style:normal;color:var(--brand2);font-weight:700;padding:0 2px}
+.done{text-align:center}
+.done .big{font-size:44px;line-height:1}
+figure{margin:0 0 18px}
+figure img{width:100%;height:auto;border-radius:12px;border:1px solid var(--line);background:#fff}
+figcaption{font-size:14px;color:var(--muted);margin-top:6px}
+.steps{padding-left:20px;margin:8px 0 0}
+.steps li{margin-bottom:6px}
+footer{max-width:720px;margin:0 auto 30px;padding:0 20px;font-size:13px;color:var(--muted)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+ <h1 id="title">MeshLearn live questions</h1>
+ <p>Answer from anywhere. Your answers join the ones from the room, on the presenter's screen.</p>
+</div></header>
+<main>
+ <section class="card" id="box" aria-live="polite">
+  <p class="muted" id="loading">Loading the questions…</p>
+ </section>
+
+ <section class="card">
+  <h2>How your answer gets there</h2>
+  <p class="small">People in the room have no internet. They join a village phone's Wi-Fi, answer on the website it serves,
+   and the phone sends everyone's answers to the teacher's laptop in one long-range LoRa radio message.
+   You're answering over the internet instead, and your answer lands in the same results.</p>
+  <ol class="routes">
+   <li><b>In the room</b><span>Their phone <i>→</i> village phone <i>→</i> LoRa radio <i>→</i> teacher's laptop</span></li>
+   <li><b>You</b><span>Your phone <i>→</i> internet <i>→</i> teacher's laptop</span></li>
+  </ol>
+ </section>
+
+ <section class="card">
+  <h2>Try MeshLearn</h2>
+  <p class="small">MeshLearn lets rural students without internet get lessons, hand in work and get feedback.
+   The teacher's laptop and a village phone hold the same lessons, so the radio only has to carry answers and grades.</p>
+  <figure><img src="../figures/fig-student-phone.png" loading="lazy" width="1200" height="800"
+   alt="Three phone screens: a student's home page listing assignments, a course page with numbered units and the student's level in each, and an assignment about measuring the school garden.">
+   <figcaption>What students see: a website served by the village phone, opened in any browser on its Wi-Fi.</figcaption></figure>
+  <figure><img src="../figures/fig-system-overview.png" loading="lazy" width="1200" height="700"
+   alt="Diagram: the teacher hub laptop with a LoRa radio links, through an optional solar relay, to a village LoRa radio and an old Android phone, which serves students' phones, a tablet and a laptop over its Wi-Fi hotspot.">
+   <figcaption>How it fits together. Lessons go to the village phone ahead of time on a memory card; the radio carries only answers and grades.</figcaption></figure>
+  <figure><img src="../figures/fig-radio-packets.png" loading="lazy" width="1200" height="500"
+   alt="Bar chart: sending the assignment by radio every time takes 35 packets for one class cycle; MeshLearn takes 4.">
+   <figcaption>One class cycle by radio: 35 packets the naive way, 4 with MeshLearn.</figcaption></figure>
+ </section>
+</main>
+<footer>MeshLearn, ECEP 405 Team 4. Your answers and the first name you give are stored in the team's Firebase database
+ and shown on the presenter's screen. Don't enter anything private.</footer>
+
+<script>
+(function(){
+'use strict';
+var HOST=/^[a-z0-9-]+(\.[a-z0-9-]+)*\.(firebaseio\.com|firebasedatabase\.app)$/;
+var param=new URLSearchParams(location.search).get('db')||window.MESHLEARN_DB||'';
+param=String(param).replace(/^https?:\/\//,'').replace(/\/.*$/,'').toLowerCase();
+var DB=HOST.test(param)?'https://'+param:/^(127\.0\.0\.1|localhost):\d+$/.test(param)?'http://'+param:'';   // the second: trying it out locally
+var box=document.getElementById('box');
+var poll=null,shownKey='',editing=false,sending=false;
+
+function el(tag,attrs,text){var e=document.createElement(tag);for(var k in attrs||{})e.setAttribute(k,attrs[k]);
+ if(text!=null)e.textContent=text;return e;}
+function me(){var k=localStorage.getItem('ml-live-key');
+ if(!/^[A-Za-z0-9]{12}$/.test(k||'')){var a='abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789',b=new Uint32Array(12);
+  crypto.getRandomValues(b);k='';for(var i=0;i<12;i++)k+=a[b[i]%a.length];localStorage.setItem('ml-live-key',k);}return k;}
+function saved(){try{return JSON.parse(localStorage.getItem('ml-live-'+poll.i)||'null');}catch(e){return null;}}
+function message(text,kind){var p=el('p',{'class':'msg '+(kind||'')},text);return p;}
+
+function show(){
+ var key=poll?poll.i+':'+poll.on+':'+(saved()?1:0)+':'+editing:'none';
+ if(key===shownKey)return;shownKey=key;box.innerHTML='';
+ if(!poll||!poll.i){box.appendChild(el('h2',null,'No questions yet'));
+  box.appendChild(el('p',{'class':'muted'},'The presenter hasn\'t sent any questions. Keep this page open: they appear here by themselves.'));return;}
+ document.getElementById('title').textContent=poll.T||'MeshLearn live questions';
+ document.title=(poll.T||'MeshLearn')+' · answer from anywhere';
+ var mine=saved();
+ if(!poll.on){box.appendChild(el('h2',null,'Answers are closed'));
+  box.appendChild(el('p',{'class':'muted'},mine?'Thank you: your answers are in the results.':'The presenter has stopped taking answers. Thank you for following along.'));return;}
+ if(mine&&!editing){var d=el('div',{'class':'done'});d.appendChild(el('div',{'class':'big','aria-hidden':'true'},'✓'));
+  d.appendChild(el('h2',null,'Thank you, your answers are in'));
+  d.appendChild(el('p',{'class':'muted'},'Watch the presenter\'s screen: they join the answers that came by radio.'));
+  var c=el('button',{'class':'secondary',type:'button'},'Change my answers');c.onclick=function(){editing=true;show();};
+  d.appendChild(c);box.appendChild(d);return;}
+ form(mine);
+}
+
+function form(mine){
+ var f=el('form',{novalidate:''});
+ var err=el('div');f.appendChild(err);
+ var nl=el('label',{'class':'name','for':'nm'},'Your first name (if you like)');f.appendChild(nl);
+ var nm=el('input',{type:'text',id:'nm',maxlength:'30',autocomplete:'given-name'});nm.value=mine&&mine.n||'';f.appendChild(nm);
+ f.appendChild(el('div',{style:'height:18px'}));
+ (poll.q||[]).forEach(function(q,n){
+  var fs=el('fieldset');fs.appendChild(el('legend',null,(n+1)+'. '+q.p));
+  if(q.o&&q.o.length>=2){q.o.forEach(function(o,i){var l=el('label',{'class':'opt'});
+    var r=el('input',{type:'radio',name:'q'+n,value:String(i)});if(mine&&mine.a[n]===i)r.checked=true;
+    l.appendChild(r);l.appendChild(el('span',null,o));fs.appendChild(l);});}
+  else{var t=el('textarea',{name:'q'+n,maxlength:'140','aria-label':q.p,placeholder:'Your answer'});
+   if(mine&&typeof mine.a[n]==='string')t.value=mine.a[n];fs.appendChild(t);}
+  f.appendChild(fs);});
+ var b=el('button',{type:'submit'},'Send my answers');f.appendChild(b);
+ f.onsubmit=function(ev){ev.preventDefault();if(sending)return;
+  var a=(poll.q||[]).map(function(q,n){
+   if(q.o&&q.o.length>=2){var c=f.querySelector('input[name=q'+n+']:checked');return c?Number(c.value):null;}
+   var v=f.querySelector('[name=q'+n+']').value.replace(/\s+/g,' ').trim().slice(0,140);return v||null;});
+  if(a.every(function(x){return x===null;})){err.innerHTML='';err.appendChild(message('Answer at least one question first.','bad'));return;}
+  var name=nm.value.replace(/\s+/g,' ').trim().slice(0,30);
+  var body={a:JSON.stringify(a),t:{'.sv':'timestamp'}};if(name)body.n=name;
+  sending=true;b.disabled=true;b.textContent='Sending…';
+  fetch(DB+'/answers/'+encodeURIComponent(poll.i)+'/'+me()+'.json',{method:'PUT',body:JSON.stringify(body)})
+   .then(function(r){if(!r.ok)throw new Error(r.status);
+    localStorage.setItem('ml-live-'+poll.i,JSON.stringify({a:a,n:name}));editing=false;shownKey='';show();})
+   .catch(function(){err.innerHTML='';err.appendChild(message('That didn\'t go through. The questions may have just closed or changed; try again in a moment.','bad'));
+    load();})
+   .then(function(){sending=false;b.disabled=false;b.textContent='Send my answers';});
+ };
+ box.appendChild(f);
+}
+
+function load(){
+ if(!DB){box.innerHTML='';box.appendChild(message('This link is missing its database. Scan the QR code on the presenter\'s screen again.','bad'));return;}
+ fetch(DB+'/current/pub.json',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json();})
+  .then(function(p){var was=poll;poll=p||{};if(was&&was.i!==poll.i){editing=false;}if(!sending)show();})
+  .catch(function(){if(!poll){box.innerHTML='';box.appendChild(message('Can\'t reach the questions right now. Check your connection; this page keeps trying.','bad'));}});
+}
+load();setInterval(function(){if(!document.hidden&&!editing)load();},5000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)load();});
+})();
+</script>
+</body>
+</html>

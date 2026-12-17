@@ -43,6 +43,7 @@ from .hubbackup import HubBackup
 from .hubshelf import HubShelf
 from .hubseal import HubSeal
 from .hubrange import HubRange
+from .hubpresent import HubPresent
 from .hubpages import HubPages
 from .hubui import HubUI
 from .messenger import Messenger
@@ -92,6 +93,12 @@ CREATE TABLE IF NOT EXISTS shelf_held (node_id TEXT NOT NULL, sid TEXT NOT NULL,
     PRIMARY KEY (node_id, sid));
 CREATE TABLE IF NOT EXISTS range_pings (node_id TEXT NOT NULL, seq INTEGER NOT NULL, at REAL NOT NULL, lat REAL, lon REAL,
     acc REAL, dist REAL, packets INTEGER NOT NULL, rssi REAL, snr REAL, hops INTEGER, reply_msg INTEGER);   -- hubrange.py
+CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, title TEXT NOT NULL, questions TEXT NOT NULL, created REAL NOT NULL,
+    phone TEXT NOT NULL, msg_id INTEGER, open INTEGER NOT NULL DEFAULT 1);   -- hubpresent.py
+CREATE TABLE IF NOT EXISTS poll_answers (poll_id TEXT NOT NULL, phone TEXT NOT NULL, token TEXT NOT NULL, name TEXT NOT NULL,
+    answers TEXT NOT NULL, received REAL NOT NULL, PRIMARY KEY (poll_id, phone, token));
+CREATE TABLE IF NOT EXISTS poll_batches (poll_id TEXT NOT NULL, phone TEXT NOT NULL, received REAL NOT NULL, people INTEGER NOT NULL,
+    packets INTEGER NOT NULL, rssi REAL, snr REAL);
 CREATE TABLE IF NOT EXISTS seal_keys (name TEXT PRIMARY KEY, key TEXT NOT NULL, made REAL NOT NULL, current INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS teachers (name TEXT PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, added REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS teacher_sessions (token TEXT PRIMARY KEY, name TEXT NOT NULL, expires REAL NOT NULL);   -- hashed tokens
@@ -111,7 +118,7 @@ def _when(ts: Optional[float]) -> str:
     return time.strftime("%b %d, %H:%M", time.localtime(ts)) if ts else "never"
 
 
-class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, HubVoice, HubPages, HubLanguage, HubKolibri, HubStudents, HubTeachers, HubBackup, HubShelf, HubSeal, HubRange):
+class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, HubVoice, HubPages, HubLanguage, HubKolibri, HubStudents, HubTeachers, HubBackup, HubShelf, HubSeal, HubRange, HubPresent):
     def __init__(self, db_path: str, messenger_factory):
         self.db_path = db_path
         self.db = Database(db_path, SCHEMA)
@@ -139,6 +146,7 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         self._shelf_routes()
         self._seal_setup()
         self._range_routes()
+        self._present_routes()
         self.app.add_route("GET", "/site/<path:path>", lambda req: vendor_response(req.params["path"]))
         threading.Thread(target=self._answers_loop, name="right-answers", daemon=True).start()
 
@@ -511,6 +519,9 @@ class Hub(HubUI, HubClass, HubBuilder, HubPictures, HubLessons, HubTranslate, Hu
         elif message.type == protocol.PING:
             self.db.execute("UPDATE phones SET last_seen = ? WHERE node_id = ?", (time.time(), src))
             self.on_ping(src, p)
+        elif message.type == protocol.VOTES:
+            self.db.execute("UPDATE phones SET last_seen = ? WHERE node_id = ?", (time.time(), src))
+            self.on_votes(src, p)
         elif message.type == protocol.NEED:
             aid = str(p.get("a", ""))[:20]
             if self.current_version(aid):

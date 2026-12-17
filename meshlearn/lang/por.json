@@ -242,7 +242,21 @@
   "status.only_teacher": "Só o professor pode fazer isso (abra esta página no próprio telefone ou escreva o PIN).",
   "status.cant_reach": "Não foi possível ligar ao computador do professor em {url}: {error}",
   "status.copied": "Copiado do computador do professor: trabalhos novos ou atualizados: {n}.",
-  "status.loaded": "Carregado do cartão: trabalhos novos ou atualizados: {n}."
+  "status.loaded": "Carregado do cartão: trabalhos novos ou atualizados: {n}.",
+  "live.title": "Perguntas ao vivo",
+  "live.waiting": "As perguntas ainda não chegaram. Mantenha esta página aberta: elas aparecem sozinhas.",
+  "live.closed": "As perguntas estão fechadas. Obrigado por participar!",
+  "live.name": "O seu primeiro nome (se quiser)",
+  "live.words": "A sua resposta",
+  "live.send": "Enviar as minhas respostas",
+  "live.none": "Responda a pelo menos uma pergunta.",
+  "live.thanks": "Obrigado! As suas respostas estão a caminho.",
+  "live.saved": "Guardadas neste telemóvel",
+  "live.radio": "A caminho, por rádio, do computador de quem apresenta",
+  "live.radio_in": "Partem daqui a {n} s, junto com as dos outros",
+  "live.arrived": "No ecrã de quem apresenta",
+  "live.change": "Alterar as minhas respostas",
+  "live.how": "Aqui não há internet: este telemóvel junta as respostas de todos e envia-as por rádio de longo alcance."
  },
  "pictures": {
   "apple": "Maçã",

@@ -242,7 +242,21 @@
   "status.only_teacher": "Mwalimu pekee ndiye anayeweza kufanya hivyo (fungua ukurasa huu kwenye simu yenyewe, au weka PIN).",
   "status.cant_reach": "Imeshindikana kufikia kompyuta ya mwalimu kwenye {url}: {error}",
   "status.copied": "Imenakiliwa kutoka kwa mwalimu: kazi mpya au zilizosasishwa: {n}.",
-  "status.loaded": "Imepakiwa kutoka kwenye kadi: kazi mpya au zilizosasishwa: {n}."
+  "status.loaded": "Imepakiwa kutoka kwenye kadi: kazi mpya au zilizosasishwa: {n}.",
+  "live.title": "Maswali ya moja kwa moja",
+  "live.waiting": "Maswali bado hayajafika. Acha ukurasa huu wazi: yatatokea yenyewe.",
+  "live.closed": "Maswali yamefungwa. Asante kwa kushiriki!",
+  "live.name": "Jina lako la kwanza (ukipenda)",
+  "live.words": "Jibu lako",
+  "live.send": "Tuma majibu yangu",
+  "live.none": "Jibu angalau swali moja.",
+  "live.thanks": "Asante! Majibu yako yako njiani.",
+  "live.saved": "Yamehifadhiwa kwenye simu hii",
+  "live.radio": "Yanaenda kwa redio hadi kwenye kompyuta ya mwasilishaji",
+  "live.radio_in": "Yanaondoka baada ya sekunde {n}, pamoja na ya wengine",
+  "live.arrived": "Kwenye skrini ya mwasilishaji",
+  "live.change": "Badilisha majibu yangu",
+  "live.how": "Hakuna intaneti hapa: simu hii inakusanya majibu ya kila mtu na kuyatuma kwa redio ya masafa marefu."
  },
  "pictures": {
   "apple": "Tufaha",

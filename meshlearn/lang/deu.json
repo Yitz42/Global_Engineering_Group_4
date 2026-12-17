@@ -242,7 +242,21 @@
   "status.only_teacher": "Das kann nur die Lehrkraft (öffne diese Seite auf dem Telefon selbst oder gib die PIN ein).",
   "status.cant_reach": "Der Laptop der Lehrkraft ist unter {url} nicht erreichbar: {error}",
   "status.copied": "Vom Laptop der Lehrkraft kopiert: neue oder geänderte Aufgaben: {n}.",
-  "status.loaded": "Von der Karte geladen: neue oder geänderte Aufgaben: {n}."
+  "status.loaded": "Von der Karte geladen: neue oder geänderte Aufgaben: {n}.",
+  "live.title": "Live-Fragen",
+  "live.waiting": "Die Fragen sind noch nicht da. Lass diese Seite offen: Sie erscheinen von selbst.",
+  "live.closed": "Die Fragen sind geschlossen. Danke fürs Mitmachen!",
+  "live.name": "Dein Vorname (wenn du magst)",
+  "live.words": "Deine Antwort",
+  "live.send": "Meine Antworten senden",
+  "live.none": "Beantworte mindestens eine Frage.",
+  "live.thanks": "Danke! Deine Antworten sind unterwegs.",
+  "live.saved": "Auf diesem Handy gespeichert",
+  "live.radio": "Per Funk unterwegs zum Laptop der Vortragenden",
+  "live.radio_in": "Gehen in {n} s los, zusammen mit denen der anderen",
+  "live.arrived": "Auf dem Bildschirm der Vortragenden",
+  "live.change": "Meine Antworten ändern",
+  "live.how": "Hier gibt es kein Internet: Dieses Handy sammelt alle Antworten und schickt sie per Langstreckenfunk."
  },
  "pictures": {
   "apple": "Apfel",

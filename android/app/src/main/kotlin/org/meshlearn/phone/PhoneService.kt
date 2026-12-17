@@ -68,6 +68,7 @@ class PhoneService : Service() {
             kiwixUrl = s.kiwixUrl, batchS = s.batchSeconds.toDouble(), adminPin = s.adminPin,
         )
         p.rangeTest.location = AndroidLocation(applicationContext)
+        p.siteAddress = siteAddress(s.port)
         p.start()
         if (s.hubId.isNotBlank()) p.sayHello()
         val srv = p.app.server(null, s.port)     // every network, including the hotspot
@@ -120,9 +121,14 @@ class PhoneService : Service() {
     fun reloadPacks(): Int {
         val p = phone ?: return 0
         val n = p.loadPackFolder()
+        p.siteAddress = siteAddress(Settings(this).port)
         if (p.hubId.isNotBlank()) p.sayHello()
         return n
     }
+
+    /** This phone's address on its hotspot (else its Wi-Fi), for the hub's presenter screen. */
+    private fun siteAddress(port: Int): String =
+        (Settings.hotspotAddress() ?: Settings.localAddresses().firstOrNull())?.let { "$it:$port" } ?: ""
 
     private fun startInForeground() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

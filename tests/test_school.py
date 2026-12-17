@@ -9,12 +9,13 @@ import types
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import urllib.parse
 import zipfile
 from unittest import mock
 
-from meshlearn import hubbackup, hubrange, language, voices, web
+from meshlearn import hubbackup, hubpresent, hubrange, language, voices, web
 from meshlearn import protocol
 from meshlearn.hub import Hub
 from meshlearn.messenger import Messenger
@@ -542,3 +543,161 @@ class RangeTestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveQuestionsTests(unittest.TestCase):
+    """Live questions for an audience (hubpresent.py, phonelive.py): questions out by radio, answers back."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        a, b = _InstantLink("hub"), _InstantLink("p1")
+        a.peer, b.peer = b, a
+        self.hub = Hub(os.path.join(self.tmp, "hub.db"), lambda h: Messenger(a, os.path.join(self.tmp, "hub-out.db"), h, retry_s=60))
+        self.phone = Phone(os.path.join(self.tmp, "phone"), "hub", "North village",
+                           lambda h: Messenger(b, os.path.join(self.tmp, "phone-out.db"), h, retry_s=60))
+        self.hub.messenger.start()
+        self.phone.messenger.start()
+        self.addCleanup(self.hub.messenger.stop)
+        self.addCleanup(self.phone.messenger.stop)
+        self.hub.add_phone("p1", "North village")
+
+    @staticmethod
+    def call(app, path, method="GET", form=None, cookie="", client="127.0.0.1"):
+        path, _, query = path.partition("?")
+        body = urllib.parse.urlencode(form or {}).encode()
+        return app.dispatch(Request(method, path, dict(urllib.parse.parse_qsl(query)), {"Cookie": cookie} if cookie else {}, body, client))
+
+    def person(self, form):
+        """Someone in the audience: opens /live (and gets their cookie), then answers."""
+        first = self.call(self.phone.app, "/live", client="192.168.43.20")
+        cookie = first.headers["Set-Cookie"].split(";")[0]
+        self.call(self.phone.app, "/live", "POST", form, cookie=cookie, client="192.168.43.20")
+        return cookie
+
+    def test_questions_are_written_one_a_line(self):
+        qs = hubpresent.parse_questions("Would you use it? | Yes | No\n\nWhat first?\nOnly one | choice\n")
+        self.assertEqual(qs, [{"p": "Would you use it?", "o": ["Yes", "No"]}, {"p": "What first?"}, {"p": "Only one"}])
+        self.assertEqual(hubpresent.parse_questions(hubpresent.questions_text(qs)), qs)
+        self.assertEqual(hubpresent.clean_answers(qs, [1, "  Reading  ", True]), [1, "Reading", None])
+        self.assertEqual(hubpresent.clean_answers(qs, [5]), [None, None, None])
+        self.assertEqual(hubpresent.wifi_qr("School;Wi-Fi", "pass:word"), "WIFI:T:WPA;S:School\;Wi-Fi;P:pass\\:word;;")
+        self.assertEqual(hubpresent.wifi_qr("Open", ""), "WIFI:T:nopass;S:Open;;")
+
+    def test_people_elsewhere_answer_online_into_the_same_results(self):
+        store = {}   # a stand-in Firebase Realtime Database: path -> value
+
+        def http(method, url, body=None):
+            path = url.split("://", 1)[1].split("/", 1)[1][:-len(".json")]
+            if method == "PUT":
+                store[path] = body
+                return body
+            prefix = path + "/"
+            found = {k[len(prefix):]: v for k, v in store.items() if k.startswith(prefix)}
+            return store.get(path) or found or None
+
+        self.hub._online_http = http
+        self.hub.online_start = lambda: None   # sync by hand in this test, not every few seconds
+        self.assertEqual(hubpresent.online_db("meshlearn-live-default-rtdb.firebaseio.com/"),
+                         "https://meshlearn-live-default-rtdb.firebaseio.com")
+        self.assertEqual(hubpresent.online_db("https://example.com"), "")
+        self.call(self.hub.app, "/present", "POST", {
+            "title": "Our talk", "questions": "Would it help? | Yes | Maybe | No\nWhat first?", "phone": "p1",
+            "wifi": "MeshLearn demo", "password": "", "address": "192.168.43.1:8080",
+            "online_db": "https://meshlearn-live-default-rtdb.firebaseio.com", "online_page": ""})
+        pushed = self.hub.online_sync()
+        poll_id = self.hub.current_poll()["id"]
+        self.assertEqual(store["current"]["pub"], {"i": poll_id, "T": "Our talk", "on": 1,
+                                                    "q": [{"p": "Would it help?", "o": ["Yes", "Maybe", "No"]}, {"p": "What first?"}]})
+        self.assertEqual(store["current"]["k"], self.hub.online_key())
+        self.assertIn(self.hub.online_key(), self.call(self.hub.app, "/present").body.decode())   # in the rules to paste
+
+        now = int(time.time() * 1000)
+        store[f"answers/{poll_id}/abcdEFGH1234"] = {"a": json.dumps([1, "  Reading "]), "n": "Sofia", "t": now}
+        store[f"answers/{poll_id}/zzzzZZZZ9999"] = {"a": json.dumps([7, None]), "t": now}        # nothing usable
+        store[f"answers/{poll_id}/bad key!"] = {"a": json.dumps([0, None]), "t": now}
+        self.hub.online_sync(pushed)
+        data = self.hub.present_data()
+        self.assertEqual((data["people"], data["online"]), (1, 1))
+        self.assertEqual(data["poll"]["questions"][0]["counts"], [0, 1, 0])
+        self.assertEqual(data["poll"]["questions"][1]["words"], [{"n": "Sofia", "t": "Reading"}])
+        self.assertEqual(data["online_url"], hubpresent.DEFAULT_ONLINE_PAGE + "?db=meshlearn-live-default-rtdb.firebaseio.com")
+        self.assertEqual(data["messages"], 0)                         # nothing came by radio
+
+        # Someone in the room answers by radio too: one pool.
+        self.assertTrue(wait_for(lambda: self.phone.live_poll() is not None, 5))
+        self.person({"q0": "0", "q1": "Maths"})
+        self.phone.flush_live(force=True)
+        self.assertTrue(wait_for(lambda: self.hub.present_data()["people"] == 2, 5))
+        self.assertEqual(self.hub.present_data()["poll"]["questions"][0]["counts"], [1, 1, 0])
+
+        # Cleared answers stay cleared, though the database still holds them; closing reaches the page too.
+        self.call(self.hub.app, "/present/clear", "POST")
+        time.sleep(0.01)
+        self.hub.online_sync(pushed)
+        self.assertEqual(self.hub.present_data()["people"], 0)
+        self.call(self.hub.app, "/present/close", "POST")
+        self.hub.online_sync(pushed)
+        self.assertEqual(store["current"]["pub"]["on"], 0)
+
+    def test_an_audience_answers_by_radio(self):
+        self.assertIn("here yet", self.call(self.phone.app, "/live").body.decode())
+        self.call(self.hub.app, "/present", "POST", {
+            "title": "Our talk", "questions": "Would it help? | Yes | Maybe | No\nWhat first?", "phone": "p1",
+            "wifi": "MeshLearn demo", "password": "learn123", "address": "192.168.43.1:8080"})
+        self.assertTrue(wait_for(lambda: self.phone.live_poll() is not None, 5))
+        html = self.call(self.phone.app, "/live").body.decode()
+        self.assertIn("Would it help?", html)
+        self.assertIn("Maybe", html)
+
+        ana = self.person({"name": "Ana", "q0": "0", "q1": "Reading"})
+        self.person({"q0": "2", "q1": ""})
+        self.person({"q0": "", "q1": "   "})                       # nothing answered: nothing saved
+        self.assertEqual(self.phone.db.one("SELECT COUNT(*) AS n FROM live_out")["n"], 2)
+        self.assertEqual(self.phone.live_status(ana.split("=")[1])["state"], "saved")
+        self.assertIsNone(self.phone.flush_live())                  # waits a few seconds for others
+        self.phone.flush_live(force=True)                           # both people in one radio message
+        self.assertTrue(wait_for(lambda: self.phone.live_status(ana.split("=")[1])["state"] == "arrived", 5))
+        self.assertIn("On the presenter", self.call(self.phone.app, "/live", cookie=ana).body.decode())
+
+        self.assertTrue(wait_for(lambda: self.hub.present_data()["people"] == 2, 5))   # stored just after the receipt
+        data = self.hub.present_data()
+        self.assertEqual((data["people"], data["messages"]), (2, 1))
+        self.assertEqual(data["poll"]["questions"][0]["counts"], [1, 0, 1])
+        self.assertEqual(data["poll"]["questions"][1]["words"], [{"n": "Ana", "t": "Reading"}])
+        self.assertEqual(data["url"], "http://192.168.43.1:8080/live")
+        self.assertEqual(data["wifi_qr"], "WIFI:T:WPA;S:MeshLearn demo;P:learn123;;")
+        self.assertTrue(data["poll"]["delivered"])
+        # Changing your mind replaces your answers instead of counting you twice.
+        self.call(self.phone.app, "/live", "POST", {"name": "Ana", "q0": "1", "q1": "Maths"}, cookie=ana)
+        self.phone.flush_live(force=True)
+        self.assertTrue(wait_for(lambda: self.hub.present_data()["poll"]["questions"][0]["counts"] == [0, 1, 1], 5))
+        self.assertEqual(self.hub.present_data()["people"], 2)
+        # The audience is not the class: no students, no work to mark.
+        self.assertIsNone(self.hub.db.one("SELECT 1 FROM submissions"))
+        self.assertIsNone(self.hub.db.one("SELECT 1 FROM students"))
+
+        page = self.call(self.hub.app, "/present").body.decode()
+        self.assertIn("On the phone: people can answer", page)
+        self.assertIn("Live questions", self.call(self.hub.app, "/phones").body.decode())
+        self.assertIn("qrcode.js", self.call(self.hub.app, "/present/show").body.decode())
+        self.assertEqual(self.call(self.hub.app, "/site/vendor/qrcode_generator/qrcode.js").status, 200)
+
+        self.call(self.hub.app, "/present/close", "POST")
+        self.assertTrue(wait_for(lambda: not self.phone.live_poll()["on"], 5))
+        self.assertIn("questions are closed", self.call(self.phone.app, "/live", cookie=ana).body.decode())
+        self.call(self.hub.app, "/present/clear", "POST")
+        self.assertEqual(self.hub.present_data()["people"], 0)
+
+    def test_the_same_questions_sent_again_keep_their_answers(self):
+        form = {"title": "T", "questions": "Q? | A | B", "phone": "p1"}
+        self.call(self.hub.app, "/present", "POST", form)
+        first = self.hub.current_poll()["id"]
+        self.call(self.hub.app, "/present", "POST", form)
+        self.assertEqual(self.hub.current_poll()["id"], first)
+        self.call(self.hub.app, "/present", "POST", dict(form, questions="Other? | A | B"))
+        self.assertNotEqual(self.hub.current_poll()["id"], first)
+        # Answers to old questions, or from nowhere, are left out.
+        self.assertEqual(self.hub.on_votes("p1", {"i": first, "r": [{"k": "abcd1234", "a": [0]}]}), 1)
+        self.assertEqual(self.hub.on_votes("p1", {"i": "nope", "r": [{"k": "abcd1234", "a": [0]}]}), 0)
+        self.assertEqual(self.hub.on_votes("p1", {"i": first, "r": [{"k": "<bad>", "a": [0]}, "junk"]}), 0)
